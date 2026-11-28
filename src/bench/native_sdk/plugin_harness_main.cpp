@@ -27,6 +27,7 @@
 #include "../../app/extensions/native/ui_model.h"
 #include "../../app/extensions/native/vfs_adapter.h"
 #include "../../app/extensions/native/columns_adapter.h"
+#include "../../app/extensions/native/extcapsules_adapter.h"
 #include "../../app/extensions/column_registry.h"
 #include "../../app/extensions/native/statusbar_adapter.h"
 #include "../../app/extensions/statusbar_registry.h"
@@ -75,6 +76,7 @@
 #include <pulse/decorators.h>
 #include <pulse/sidebar.h>
 #include <pulse/ai_tools.h>
+#include <pulse/extcapsules.h>
 #include <pulse/workbench.h>
 
 #include <algorithm>
@@ -197,7 +199,7 @@ const char* InterfaceStabilityTier(std::string_view name) noexcept {
         "pulse.settings.pages",
         "pulse.dialogs",
     };
-    static constexpr std::array<std::string_view, 20> kExperimental = {
+    static constexpr std::array<std::string_view, 21> kExperimental = {
         "pulse.ui.model",
         "pulse.ui.events",
         "pulse.ui.data",
@@ -218,6 +220,7 @@ const char* InterfaceStabilityTier(std::string_view name) noexcept {
         "pulse.decorators",
         "pulse.sidebar",
         "pulse.ai.tools",
+        "pulse.extcapsules",
     };
     if (std::find(kFrozen.begin(), kFrozen.end(), name) != kFrozen.end()) {
         return "frozen";
@@ -403,6 +406,7 @@ public:
         pulse::extensions::native::DecoratorsAdapter* decorators,
         pulse::extensions::native::SidebarAdapter* sidebar,
         pulse::extensions::native::AiToolsAdapter* ai_tools,
+        pulse::extensions::native::ExtCapsulesAdapter* extcapsules,
         std::shared_ptr<pulse::extensions::native::DiagnosticsSink> diagnostics_sink) noexcept {
         commands_ = commands;
         icons_ = icons;
@@ -424,6 +428,7 @@ public:
         decorators_ = decorators;
         sidebar_ = sidebar;
         ai_tools_ = ai_tools;
+        extcapsules_ = extcapsules;
         diagnostics_sink_ = std::move(diagnostics_sink);
     }
 
@@ -656,6 +661,9 @@ private:
         }
         if (name == PULSE_AI_TOOLS_INTERFACE) {
             return ai_tools_ ? ai_tools_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
+        if (name == PULSE_EXTCAPSULES_INTERFACE_NAME) {
+            return extcapsules_ ? extcapsules_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
         }
         if (name == PULSE_TASKS_INTERFACE_NAME) {
             return tasks_ ? tasks_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
@@ -1966,6 +1974,7 @@ private:
     pulse::extensions::native::DecoratorsAdapter* decorators_ = nullptr;
     pulse::extensions::native::SidebarAdapter* sidebar_ = nullptr;
     pulse::extensions::native::AiToolsAdapter* ai_tools_ = nullptr;
+    pulse::extensions::native::ExtCapsulesAdapter* extcapsules_ = nullptr;
     std::shared_ptr<pulse::extensions::native::DiagnosticsSink> diagnostics_sink_;
 
     std::vector<QueryAuditEntry> queries_;
@@ -2750,6 +2759,13 @@ int wmain(int argc, wchar_t** argv) {
         diagnostics_sink,
         &headless_ai_tools_registry);
 
+    pulse::extensions::extcapsules::Registry headless_capsules_registry(false);
+    pulse::extensions::native::ExtCapsulesAdapter extcapsules(
+        manifest.id,
+        [&env]() { return env.Live(); },
+        diagnostics_sink,
+        &headless_capsules_registry);
+
     pulse::extensions::native::IconsAdapter icons(
         manifest.id,
         [&env]() { return env.Live(); });
@@ -2908,6 +2924,7 @@ int wmain(int argc, wchar_t** argv) {
         &decorators,
         &sidebar,
         &ai_tools,
+        &extcapsules,
         diagnostics_sink);
 
     // Decide verified vs unverified load.
@@ -3322,6 +3339,8 @@ int wmain(int argc, wchar_t** argv) {
             tasks.Poll();
         }
 
+        const size_t registered_capsule_rules = headless_capsules_registry.RuleCount();
+        (void)registered_capsule_rules;
         // Stop host adapters before final module Close (mirrors host session teardown order).
         pickers.Close();
         dialogs.Close();
@@ -3337,6 +3356,7 @@ int wmain(int argc, wchar_t** argv) {
         decorators.Close();
         sidebar.Close();
         ai_tools.Close();
+        extcapsules.Close();
         diagnostics.Close();
         commands.Close();
         icons.Close();

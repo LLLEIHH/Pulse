@@ -30,6 +30,7 @@
 #include "ai_tools_adapter.h"
 #include "dock_container.h"
 #include "statusbar_adapter.h"
+#include "extcapsules_adapter.h"
 #include "fileevents_adapter.h"
 #include "messaging_adapter.h"
 #include "vfs_adapter_host.h"
@@ -299,6 +300,7 @@ struct Session : std::enable_shared_from_this<Session> {
     std::unique_ptr<SidebarAdapter> sidebar;
     std::unique_ptr<AiToolsAdapter> ai_tools;
     std::unique_ptr<StatusBarAdapter> statusbar;
+    std::unique_ptr<ExtCapsulesAdapter> extcapsules;
     std::unique_ptr<FileEventsAdapter> fileevents;
     std::unique_ptr<MessagingAdapter> messaging;
     std::unique_ptr<IconsAdapter> icons;
@@ -461,6 +463,7 @@ struct Session : std::enable_shared_from_this<Session> {
             if (sidebar) sidebar->Close();
             if (ai_tools) ai_tools->Close();
             if (statusbar) statusbar->Close();
+            if (extcapsules) extcapsules->Close();
             if (fileevents) fileevents->Close();
             if (messaging) messaging->Close();
             if (diagnostics) diagnostics->Close();
@@ -577,6 +580,7 @@ PulseStatus PULSE_CALL Query(void* context, PulseStringView name, uint32_t versi
     if (Name(name, PULSE_SIDEBAR_INTERFACE_NAME)) return session->sidebar->Query(version, out, size);
     if (Name(name, PULSE_AI_TOOLS_INTERFACE_NAME)) return session->ai_tools->Query(version, out, size);
     if (Name(name, PULSE_STATUSBAR_INTERFACE_NAME)) return session->statusbar->Query(version, out, size);
+    if (Name(name, PULSE_EXTCAPSULES_INTERFACE_NAME)) return session->extcapsules->Query(version, out, size);
     if (Name(name, PULSE_FILEEVENTS_INTERFACE_NAME)) return session->fileevents->Query(version, out, size);
     if (Name(name, PULSE_MESSAGING_INTERFACE_NAME)) return session->messaging->Query(version, out, size);
     if (Name(name, PULSE_ICONS_INTERFACE_NAME)) return session->icons->Query(version, out, size);
@@ -797,6 +801,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->sidebar = std::make_unique<SidebarAdapter>(owner.hwnd, manifest->id, is_live, session->diagnostics_sink, wake);
     session->ai_tools = std::make_unique<AiToolsAdapter>(manifest->id, is_live, session->diagnostics_sink);
     session->statusbar = std::make_unique<StatusBarAdapter>(owner.hwnd, manifest->id, is_live, session->diagnostics_sink);
+    session->extcapsules = std::make_unique<ExtCapsulesAdapter>(manifest->id, is_live, session->diagnostics_sink);
     session->fileevents = std::make_unique<FileEventsAdapter>(manifest->id, is_live, session->diagnostics_sink);
     session->messaging = std::make_unique<MessagingAdapter>(*binding, is_live, [weak] {
         const auto value = weak.lock();

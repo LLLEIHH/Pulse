@@ -673,6 +673,7 @@ struct AppState : AppCoreOwner {
     std::unordered_set<std::wstring> detailsExtensionCollapsed; // "<package>/<id>" keys collapsed in details panel
     uint64_t extensionVfsRevision = 0;      // pulse.vfs mounts this window has painted
     uint64_t extensionStatusRevision = 0;   // pulse.statusbar items this window has painted
+    uint64_t extensionCapsuleRevision = 0;  // pulse.extcapsules rules this window has painted
     uint64_t cloudSyncRevision = 0;  // CloudSyncProbe answers this window has painted  // tag catalog revision last published for grouping
     float addressSearchAnimation = 0.0f;
     float addressScopeAnimation = 0.0f;
