@@ -1,4 +1,4 @@
-# Project File Capsules (`com.pulse.project-capsules`)
+# Project File Capsules (`io.github.llleihh.project-capsules`)
 
 Pulse Native SDK plugin that highlights design, 3D, CAD, and video project source files with inline colored extension capsules across all file views (icon/thumbnail grids, details, list, tiles, and content) via `pulse.extcapsules` — with zero thumbnail occlusion.
 

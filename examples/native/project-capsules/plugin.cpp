@@ -1,4 +1,4 @@
-// Project File Capsules (com.pulse.project-capsules):
+// Project File Capsules (io.github.llleihh.project-capsules):
 // Highlights design, 3D, CAD, and video project source files with inline colored
 // extension capsules via pulse.extcapsules, with zero thumbnail occlusion.
 #include <pulse/app.hpp>
