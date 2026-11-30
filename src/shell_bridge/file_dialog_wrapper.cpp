@@ -196,8 +196,14 @@ bool ResolveExistingAncestorOrFallback(const wchar_t* path, std::u16string& outp
 class FileDialog final : public IFileOpenDialog, public IFileSaveDialog, public IFileDialogCustomize, public IFileDialog2, public IOleWindow, public IObjectWithSite, public IServiceProvider, public IFolderView {
 public:
     FileDialog(DialogFactory factory, ComPtr<IFileDialog> native, ComPtr<IFileDialog2> native2, FileDialogBridgeServices services)
-        : factory_(factory), native_(std::move(native)), native2_(std::move(native2)), services_(std::move(services)), thread_(GetCurrentThreadId()),
-          event_owner_(std::make_shared<detail::FileDialogEventOwner>()) { event_owner_->dialog = Identity(); if (services_.resolve_on_show) ObserveNativeReason("early-wrapper-created"); }
+        : factory_(factory), native_(std::move(native)), native2_(std::move(native2)), services_(std::move(services)),
+          creator_thread_(GetCurrentThreadId()), thread_(creator_thread_),
+          inprocess_provider_thread_(services_.inprocess_provider ? creator_thread_ : 0),
+          event_owner_(std::make_shared<detail::FileDialogEventOwner>()) {
+        event_owner_->dialog = Identity();
+        event_owner_->thread.store(creator_thread_, std::memory_order_release);
+        if (services_.resolve_on_show) ObserveNativeReason("early-wrapper-created");
+    }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** output) override {
         if (!output) return E_POINTER;
         *output = nullptr;
@@ -339,11 +345,49 @@ public:
         return SUCCEEDED(hr) ? target->GetSite(iid, output) : hr;
     }
     HRESULT STDMETHODCALLTYPE Show(HWND owner) override {
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
-        if (showing_ || inspecting_metadata_) return HRESULT_FROM_WIN32(ERROR_BUSY);
-        if (custom_desynchronized_) return E_UNEXPECTED;
+        const DWORD caller = GetCurrentThreadId();
+        const bool same_as_creator = (caller == creator_thread_);
+        if (!same_as_creator && !IsCurrentThreadSta()) {
+            ObserveNativeReason("show-wrong-thread-non-sta");
+            return RPC_E_WRONG_THREAD;
+        }
+        if (show_busy_.exchange(true, std::memory_order_acq_rel)) {
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        }
+        if (showing_ || inspecting_metadata_) {
+            show_busy_.store(false, std::memory_order_release);
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        }
+        if (custom_desynchronized_) {
+            show_busy_.store(false, std::memory_order_release);
+            return E_UNEXPECTED;
+        }
+        const DWORD previous_thread = thread_.exchange(caller, std::memory_order_acq_rel);
+        event_owner_->thread.store(caller, std::memory_order_release);
+        last_show_thread_.store(caller, std::memory_order_release);
+        if (!same_as_creator) {
+            char detail[128]{};
+            std::snprintf(detail, sizeof(detail), "show-cross-thread-sta-handoff creator=%lu caller=%lu",
+                          static_cast<unsigned long>(creator_thread_), static_cast<unsigned long>(caller));
+            ObserveNativeReason(detail);
+        }
         AddRef();
-        struct Hold { FileDialog* self; ~Hold() { self->DestroyBrowseProxy(); self->inprocess_.reset(); self->pending_folders_.clear(); self->showing_ = false; self->Release(); } } hold{this};
+        struct Hold {
+            FileDialog* self;
+            DWORD restore_thread;
+            ~Hold() {
+                // Must tear down STA-bound session and proxy HWND on the Show thread
+                // BEFORE restoring thread affinity back to creator_thread_.
+                self->DestroyBrowseProxy();
+                self->inprocess_.reset();
+                self->pending_folders_.clear();
+                self->showing_ = false;
+                self->event_owner_->thread.store(restore_thread, std::memory_order_release);
+                self->thread_.store(restore_thread, std::memory_order_release);
+                self->show_busy_.store(false, std::memory_order_release);
+                self->Release();
+            }
+        } hold{this, previous_thread};
         showing_ = true;
         show_observation_ = {};
         show_observation_.sequence = ++show_sequence_;
@@ -374,7 +418,8 @@ public:
     }
     HRESULT ShowCore(HWND owner) {
         // Clear the previous result before any fallible preparation of this Show.
-        item_.Reset(); items_.Reset(); returned_name_.clear(); browsed_folder_.clear(); result_count_ = 0; result_index_ = 0; bridge_result_ = false;
+        item_.Reset(); items_.Reset(); result_paths_.clear(); result_items_thread_ = 0; result_operation_ = wire::Operation::OpenFiles;
+        returned_name_.clear(); browsed_folder_.clear(); result_count_ = 0; result_index_ = 0; bridge_result_ = false;
         cancel_.Reset();
         readonly_properties_result_ = false;
         properties_accepted_ = false;
@@ -400,6 +445,7 @@ public:
                 resolved.private_interface_passthrough = services_.private_interface_passthrough;
                 resolved.legacy_adapter = services_.legacy_adapter;
                 services_ = std::move(resolved);
+                inprocess_provider_thread_ = services_.inprocess_provider ? GetCurrentThreadId() : 0;
                 // Deferred capture is not authorization. IPC cannot represent
                 // the retained event/custom-control contract.
                 if (!services_.inprocess_provider && !services_.load_inprocess_provider && (!subscriptions_.empty() || !custom_controls_.empty()))
@@ -421,6 +467,18 @@ public:
             for (size_t i = 0; i < 4; ++i) id[i] = static_cast<uint8_t>(guid.Data1 >> (i * 8));
             for (size_t i = 0; i < 2; ++i) { id[4 + i] = static_cast<uint8_t>(guid.Data2 >> (i * 8)); id[6 + i] = static_cast<uint8_t>(guid.Data3 >> (i * 8)); }
             for (size_t i = 0; i < 8; ++i) id[8 + i] = guid.Data4[i];
+            const DWORD current_thread = GetCurrentThreadId();
+            if (services_.inprocess_provider && inprocess_provider_thread_ != current_thread) {
+                if (services_.load_inprocess_provider) {
+                    ObserveNativeReason("inprocess-provider-rebind-for-show-thread");
+                    services_.inprocess_provider.reset();
+                    inprocess_provider_thread_ = 0;
+                } else {
+                    ObserveNativeReason("inprocess-provider-wrong-thread-native-fallback");
+                    shown_ = true;
+                    return ShowNative(owner, FileDialogShowFallback::ProviderUnavailable);
+                }
+            }
             const auto policy = factory_ == DialogFactory::Save ? services_.save_access_policy : services_.access_policy;
             const auto provided = [&](uint32_t feature) {
                 return services_.inprocess_provider && (services_.inprocess_provider->api.implemented_features & feature);
@@ -623,6 +681,7 @@ public:
                         return ShowNative(owner, FileDialogShowFallback::ProviderUnavailable);
                     }
                     services_.inprocess_provider = std::move(loaded);
+                    inprocess_provider_thread_ = GetCurrentThreadId();
                 }
                 // Event/custom-control dialogs load their provider only here.
                 // Restore history before resolving that route's initial folder.
@@ -794,7 +853,10 @@ public:
                 }
                 readonly_properties_result_ = decision.require_unencrypted_save;
                 properties_accepted_ = properties_owned_;
-                result_count_ = inprocess_->AcceptedPaths().size(); result_index_ = result.filter_index + 1;
+                result_paths_ = inprocess_->AcceptedPaths();
+                result_operation_ = ResultOperation();
+                result_items_thread_ = GetCurrentThreadId();
+                result_count_ = result_paths_.size(); result_index_ = result.filter_index + 1;
                 {
                     char detail[192]{}; std::snprintf(detail, sizeof(detail), "show-result count=%zu index=%lu options=0x%08lX item=%d items=%d", result_count_, static_cast<unsigned long>(result_index_), static_cast<unsigned long>(result_native_options_), item_ ? 1 : 0, items_ ? 1 : 0);
                     ObserveNativeReason(detail);
@@ -905,11 +967,14 @@ public:
             }
             result_index_ = result.filter_index + 1;
             result_count_ = paths.size();
+            result_paths_ = std::move(paths);
+            result_operation_ = result.operation;
+            result_native_options_ = bridge_native_options;
+            result_items_thread_ = GetCurrentThreadId();
             items_ = std::move(items); item_ = std::move(item);
             if (bridge_request) {
                 // As the in-process route after acceptance: every result goes
                 // to Recent unless excluded, and the client folder is remembered.
-                result_native_options_ = bridge_native_options;
                 readonly_properties_result_ = decision.require_unencrypted_save;
                 if (decision.effective_options && !(*decision.effective_options & FOS_DONTADDTORECENT)) {
                     for (DWORD i = 0; i < result_count_; ++i) { ComPtr<IShellItem> recent; if (SUCCEEDED(items_->GetItemAt(i, &recent))) SHAddToRecentDocs(SHARD_SHELLITEM, recent.Get()); }
@@ -970,7 +1035,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* index) override {
         if (!index) return DiagnosticResult("getter-GetFileTypeIndex-null", E_POINTER);
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetFileTypeIndex-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetFileTypeIndex-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) {
             FileDialogInprocessSnapshot snapshot; const HRESULT hr = inprocess_->Read(snapshot);
             if (FAILED(hr)) { *index = 0; return DiagnosticResult("getter-GetFileTypeIndex-snapshot", hr); }
@@ -1025,7 +1090,7 @@ public:
         return Track(std::move(call));
     }
     HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* options) override {
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
+        if (FAILED(ResultThread())) return RPC_E_WRONG_THREAD;
         return native_->GetOptions(options);
     }
     HRESULT STDMETHODCALLTYPE SetDefaultFolder(IShellItem* folder) override {
@@ -1092,7 +1157,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetFolder(IShellItem** folder) override {
         if (!folder) return DiagnosticResult("getter-GetFolder-null", E_POINTER);
         *folder = nullptr;
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetFolder-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetFolder-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) return DiagnosticResult("getter-GetFolder", SnapshotItem(SnapshotPart::Folder, folder));
         if (!bridge_result_) {
             const HRESULT hr = native_->GetFolder(folder);
@@ -1106,12 +1171,14 @@ public:
                 : CreatePickerShellItem(wire::Operation::PickFolder, browsed_folder_, folder, false, result_native_options_);
             return DiagnosticResult("getter-GetFolder-final", hr);
         }
-        return DiagnosticResult("getter-GetFolder-final", item_ ? item_->GetParent(folder) : E_UNEXPECTED);
+        ComPtr<IShellItem> current;
+        const HRESULT item_hr = CopyFinalResultItem(&current);
+        return DiagnosticResult("getter-GetFolder-final", SUCCEEDED(item_hr) ? current->GetParent(folder) : item_hr);
     }
     HRESULT STDMETHODCALLTYPE GetCurrentSelection(IShellItem** item) override {
         if (!item) return DiagnosticResult("getter-GetCurrentSelection-null", E_POINTER);
         *item = nullptr;
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetCurrentSelection-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetCurrentSelection-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) return DiagnosticResult("getter-GetCurrentSelection", SnapshotItem(SnapshotPart::Selection, item));
         if (!bridge_result_) {
             if (!CanCaptureInprocess()) MarkNativeOnly("current-selection-without-inprocess");
@@ -1119,13 +1186,13 @@ public:
             char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetCurrentSelection-native hr=0x%08lX show=%d used=%d", static_cast<unsigned long>(hr), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0);
             ObserveNativeReason(detail); return hr;
         }
-        return DiagnosticResult("getter-GetCurrentSelection-final", item_ ? item_.CopyTo(item) : E_UNEXPECTED);
+        return DiagnosticResult("getter-GetCurrentSelection-final", CopyFinalResultItem(item));
     }
     HRESULT STDMETHODCALLTYPE SetFileName(LPCWSTR text) override { return Text(Setting::FileName, text, &IFileDialog::SetFileName); }
     HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR* text) override {
         if (!text) return DiagnosticResult("getter-GetFileName-null", E_POINTER);
         *text = nullptr;
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetFileName-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetFileName-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) {
             FileDialogInprocessSnapshot snapshot; const HRESULT hr = inprocess_->Read(snapshot);
             return DiagnosticResult("getter-GetFileName", FAILED(hr) ? hr : CopyResultText(snapshot.filename, text));
@@ -1148,7 +1215,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetResult(IShellItem** item) override {
         if (!item) return DiagnosticResult("getter-GetResult-null", E_POINTER);
         *item = nullptr;
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetResult-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetResult-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) {
             const bool in_fileok = inprocess_->InFileOk();
             const bool closed = inprocess_->Closed();
@@ -1160,7 +1227,7 @@ public:
             char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResult-final-state count=%zu item=%d show=%d", result_count_, item_ ? 1 : 0, showing_ ? 1 : 0);
             ObserveNativeReason(detail);
             return DiagnosticResult("getter-GetResult-final",
-                item_ && result_count_ == 1 ? item_.CopyTo(item) : E_UNEXPECTED);
+                result_count_ == 1 ? CopyFinalResultItem(item) : E_UNEXPECTED);
         }
         {
             const HRESULT hr = native_->GetResult(item);
@@ -1308,7 +1375,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetResults(IShellItemArray** items) override {
         if (!items) return DiagnosticResult("getter-GetResults-null", E_POINTER);
         *items = nullptr;
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetResults-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetResults-wrong-thread", RPC_E_WRONG_THREAD);
         if (factory_ != DialogFactory::Open) return DiagnosticResult("getter-GetResults-factory", E_NOINTERFACE);
         if (inprocess_) {
             char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResults-state in_fileok=%d closed=%d bridge=%d count=%zu", inprocess_->InFileOk() ? 1 : 0, inprocess_->Closed() ? 1 : 0, bridge_result_ ? 1 : 0, result_count_);
@@ -1318,7 +1385,7 @@ public:
         if (bridge_result_) {
             char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResults-final-state count=%zu items=%d show=%d", result_count_, items_ ? 1 : 0, showing_ ? 1 : 0);
             ObserveNativeReason(detail);
-            return DiagnosticResult("getter-GetResults-final", items_ ? items_.CopyTo(items) : E_UNEXPECTED);
+            return DiagnosticResult("getter-GetResults-final", CopyFinalResultArray(items));
         }
         {
             ComPtr<IFileOpenDialog> open; const auto hr = native_.As(&open);
@@ -1330,7 +1397,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetSelectedItems(IShellItemArray** items) override {
         if (!items) return DiagnosticResult("getter-GetSelectedItems-null", E_POINTER);
         *items = nullptr;
-        if (FAILED(Thread())) return DiagnosticResult("getter-GetSelectedItems-wrong-thread", RPC_E_WRONG_THREAD);
+        if (FAILED(ResultThread())) return DiagnosticResult("getter-GetSelectedItems-wrong-thread", RPC_E_WRONG_THREAD);
         if (factory_ != DialogFactory::Open) return DiagnosticResult("getter-GetSelectedItems-factory", E_NOINTERFACE);
         if (inprocess_) {
             char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetSelectedItems-state in_fileok=%d closed=%d bridge=%d count=%zu op=%d", inprocess_->InFileOk() ? 1 : 0, inprocess_->Closed() ? 1 : 0, bridge_result_ ? 1 : 0, result_count_, static_cast<int>(ResultOperation()));
@@ -1344,7 +1411,7 @@ public:
         if (bridge_result_) {
             char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetSelectedItems-final-state count=%zu items=%d show=%d op=%d", result_count_, items_ ? 1 : 0, showing_ ? 1 : 0, static_cast<int>(ResultOperation()));
             ObserveNativeReason(detail);
-            return DiagnosticResult("getter-GetSelectedItems-final", items_ ? items_.CopyTo(items) : E_UNEXPECTED);
+            return DiagnosticResult("getter-GetSelectedItems-final", CopyFinalResultArray(items));
         }
         if (!CanCaptureInprocess()) MarkNativeOnly("selected-items-without-inprocess");
         {
@@ -1497,7 +1564,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetProperties(IPropertyStore** properties) override {
         if (!properties) return E_POINTER;
         *properties = nullptr;
-        if (const auto hr = Thread(); FAILED(hr)) return hr;
+        if (const auto hr = ResultThread(); FAILED(hr)) return hr;
         if (properties_owned_ && bridge_result_) {
             if (properties_collected_ && ((inprocess_ && inprocess_->InFileOk() && !inprocess_->Closed()) || properties_accepted_))
                 return properties_.Snapshot(properties);
@@ -1852,7 +1919,7 @@ private:
     }
     HRESULT ReadBrowserSelection(BOOL none_implies_folder, IShellItemArray** items) noexcept {
         const wire::Operation operation = ResultOperation();
-        if (!inprocess_) return items_ ? items_.CopyTo(items) : CO_E_OBJNOTCONNECTED;
+        if (!inprocess_) return items_ ? CopyFinalResultArray(items) : CO_E_OBJNOTCONNECTED;
         FileDialogInprocessSnapshot snapshot;
         HRESULT hr = inprocess_->Read(snapshot);
         if (FAILED(hr)) return hr;
@@ -2212,10 +2279,43 @@ private:
         subscriptions_.clear();
     }
     IFileDialog* Identity() { return factory_ == DialogFactory::Open ? static_cast<IFileDialog*>(static_cast<IFileOpenDialog*>(this)) : static_cast<IFileDialog*>(static_cast<IFileSaveDialog*>(this)); }
-    HRESULT Thread() const { return GetCurrentThreadId() == thread_ ? S_OK : RPC_E_WRONG_THREAD; }
+    static bool IsCurrentThreadSta() noexcept {
+        APTTYPE apartment{};
+        APTTYPEQUALIFIER qualifier{};
+        return SUCCEEDED(CoGetApartmentType(&apartment, &qualifier)) &&
+            (apartment == APTTYPE_STA || apartment == APTTYPE_MAINSTA);
+    }
+    HRESULT Thread() const noexcept {
+        return GetCurrentThreadId() == thread_.load(std::memory_order_acquire) ? S_OK : RPC_E_WRONG_THREAD;
+    }
+    // During Show, only the active Show STA thread may access the dialog.
+    // After Show completes (idle), callers such as Qt QWindowsDialogThread read
+    // results on the Show thread before returning to the creator STA thread.
+    HRESULT ResultThread() const noexcept {
+        const DWORD caller = GetCurrentThreadId();
+        if (caller == thread_.load(std::memory_order_acquire)) return S_OK;
+        if (!show_busy_.load(std::memory_order_acquire) && shown_) {
+            const DWORD last = last_show_thread_.load(std::memory_order_acquire);
+            if (last != 0 && caller == last) return S_OK;
+        }
+        return RPC_E_WRONG_THREAD;
+    }
     HRESULT Mutable() const {
         if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
         return showing_ && bridge_result_ ? E_UNEXPECTED : S_OK;
+    }
+    // Shell items created on a cross-STA Show thread fail GetDisplayName/GetParent
+    // with RPC_E_WRONG_THREAD when accessed from creator_thread_ after Show returns.
+    // Re-materialize on the caller's STA when reading from a different thread.
+    HRESULT CopyFinalResultItem(IShellItem** item) const noexcept {
+        if (!item_ || result_paths_.empty()) return E_UNEXPECTED;
+        if (GetCurrentThreadId() == result_items_thread_) return item_.CopyTo(item);
+        return CreatePickerShellItem(result_operation_, result_paths_.front(), item, allow_missing_result_, result_native_options_);
+    }
+    HRESULT CopyFinalResultArray(IShellItemArray** items) const noexcept {
+        if (!items_ || result_paths_.empty()) return E_UNEXPECTED;
+        if (GetCurrentThreadId() == result_items_thread_) return items_.CopyTo(items);
+        return CreatePickerShellItemArray(result_operation_, result_paths_, items, allow_missing_result_, result_native_options_);
     }
     static bool CopyText(LPCWSTR text, std::u16string& copy, size_t* observed_units = nullptr) {
         if (!text) return false;
@@ -2838,7 +2938,11 @@ private:
     bool custom_desynchronized_ = false;
     DWORD custom_group_id_ = 0;
     uint32_t customize_probe_logs_ = 0;
-    DWORD thread_;
+    const DWORD creator_thread_;
+    std::atomic<DWORD> thread_;
+    std::atomic<DWORD> last_show_thread_{0};
+    std::atomic<bool> show_busy_{false};
+    DWORD inprocess_provider_thread_ = 0;
     std::shared_ptr<detail::FileDialogEventOwner> event_owner_;
     struct Subscription { ComPtr<IFileDialogEvents> proxy; uint64_t order; };
     std::map<DWORD, Subscription> subscriptions_;
@@ -2855,6 +2959,9 @@ private:
     IShellItemFilter* shell_filter_ = nullptr; // Borrowed from native_ SetFilter ownership; caller STA only.
     ComPtr<IShellItem> item_;
     ComPtr<IShellItemArray> items_;
+    std::vector<std::wstring> result_paths_;
+    wire::Operation result_operation_ = wire::Operation::OpenFiles;
+    DWORD result_items_thread_ = 0;
     std::wstring returned_name_;
     std::wstring browsed_folder_;
     std::wstring navigation_root_;
