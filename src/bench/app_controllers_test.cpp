@@ -2923,6 +2923,15 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.folder_card_style = true;
     passed &= Report("older preferences keep shell folder icons",
         parsed_prefs.FromJson(L"{}") && !parsed_prefs.folder_card_style);
+    passed &= Report("archive cover thumbnails are off by default", !prefs.archive_cover_thumbnails);
+    settings_ui.ToggleUi(94);
+    passed &= Report("archive cover thumbnails switch turns on and persists",
+        prefs.archive_cover_thumbnails && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.archive_cover_thumbnails);
+    settings_ui.ToggleUi(94);
+    passed &= Report("archive cover thumbnails switch turns back off", !prefs.archive_cover_thumbnails);
+    parsed_prefs.archive_cover_thumbnails = true;
+    passed &= Report("older preferences keep archive cover thumbnails off",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.archive_cover_thumbnails);
     passed &= Report("context menu icon style has localized text",
         pulse::l10n::Get(pulse::l10n::StringId::SettingsContextLargeIcons) == L"\u56FE\u6807\u6837\u5F0F" &&
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconOriginal).empty() &&

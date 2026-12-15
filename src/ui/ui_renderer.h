@@ -902,6 +902,8 @@ public:
     }
     // Grid thumbnails: default-program badge and video playing time.
     void SetThumbnailBadges(bool on) { thumbnail_badges_ = on; }
+    // Grid thumbnails of ZIP/7z/RAR archives: picture inside as cover when enabled; off = archive icon.
+    void SetArchiveCoverThumbnails(bool on) { thumbnail_cache_.SetArchiveCoversEnabled(on); }
     // Icon grids draw folders as cards (cover picture or tint); off = shell folder icons.
     void SetFolderCardStyle(bool on) { folder_card_style_ = on; }
     // Shots: lets the icon theme's pending SVG loads land before the frame is taken.

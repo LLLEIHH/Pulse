@@ -212,10 +212,26 @@ bool ThumbnailPathOnVolume(const std::wstring& path, const std::wstring& root) {
         _wcsnicmp(path.c_str(), root.c_str(), root.size()) == 0 &&
         (root.back() == L'\\' || path.size() == root.size() || path[root.size()] == L'\\');
 }
+bool IsArchiveCoverPath(const std::wstring& path) noexcept {
+    if (ipc::IsArchiveMemberPath(path)) return false;
+    const size_t dot = path.find_last_of(L'.');
+    const size_t slash = path.find_last_of(L"/\\");
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) return false;
+    const std::wstring_view ext(path.data() + dot, path.size() - dot);
+    static constexpr std::wstring_view kExts[] = {L".zip", L".cbz", L".7z", L".cb7", L".rar", L".cbr"};
+    for (const auto candidate : kExts) {
+        if (ext.size() == candidate.size() &&
+            CompareStringOrdinal(ext.data(), static_cast<int>(ext.size()),
+                                 candidate.data(), static_cast<int>(candidate.size()), TRUE) == CSTR_EQUAL)
+            return true;
+    }
+    return false;
+}
 }
 bool ThumbnailCache::Prefetch(const std::wstring& path, DWORD attrs, uint32_t pixel_size,
                               uint64_t generation, uint64_t modified, uint64_t size) {
     if (path.empty() || pixel_size < 24 || pulse::path::TransferScratchOwner(path)) return true;
+    if (!archive_covers_enabled_.load(std::memory_order_relaxed) && IsArchiveCoverPath(path)) return true;
     // Room left for whatever the next frames draw.
     constexpr size_t kPrefetchQueueLimit = 32;
     const std::wstring key = Key(path, pixel_size, modified, size);
@@ -2341,6 +2357,8 @@ PreviewDrawResult ThumbnailCache::DrawGridThumbnail(ID2D1DeviceContext* dc,
     const D2D1_RECT_F& dest, const std::wstring& path, DWORD attrs, uint32_t pixel_size,
     uint64_t generation, uint64_t modified, uint64_t size, float opacity,
     bool align_bottom, D2D1_RECT_F* artwork, uint32_t* media_duration_ms) {
+    if (!archive_covers_enabled_.load(std::memory_order_relaxed) && IsArchiveCoverPath(path))
+        return PreviewDrawResult::Failed;
     return Draw(dc, dest, path, attrs, pixel_size, generation, modified, size,
         opacity, nullptr, nullptr, nullptr, false, nullptr,
         nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
@@ -3242,7 +3260,11 @@ void ThumbnailCache::Worker(uint32_t lane) {
             lane_slot.ClearCancel();
             wire.flags |= ipc::kPreviewRequestFlagSharedSlot;
         }
-        if (!req.details) wire.flags |= ipc::kPreviewRequestFlagGrid;
+        if (!req.details) {
+            wire.flags |= ipc::kPreviewRequestFlagGrid;
+            if (archive_covers_enabled_.load(std::memory_order_relaxed))
+                wire.flags |= ipc::kPreviewRequestFlagArchiveCover;
+        }
         // A folder card's "<folder>|<cover picture>" is not an archive member.
         if (!(req.flags & ipc::kPreviewRequestFlagFolderThumbnail) && ipc::IsArchiveMemberPath(host_path))
             wire.flags |= ipc::kPreviewRequestFlagArchiveMember;

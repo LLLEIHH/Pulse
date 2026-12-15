@@ -742,6 +742,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     r.index = 6;
                     return r;
                 }
+                if (ContainsPt(lay.archive_cover_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 94; return r;
+                }
                 if (ContainsPt(lay.thumb_cache_button, x, y)) {
                     r.region = HitTestResult::SettingsThumbCache; r.index = 0; return r;
                 }

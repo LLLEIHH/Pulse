@@ -77,6 +77,7 @@ const SetDef kSettingDefs[] = {
     SET_SW("folder_card_photos", FolderCardPhotos, 9, 0, 88, folder_card_photos),
     SET_SW("folder_card_tags", FolderCardTags, 9, 0, 89, folder_card_tags),
     SET_SW("folder_card_fan", FolderCardFan, 9, 0, 90, folder_card_fan),
+    SET_SW("archive_cover_thumbnails", ArchiveCoverThumbnails, 9, 0, 94, archive_cover_thumbnails),
     SET_SW("media_columns", MediaColumnsTitle, 9, 0, 80, media_columns),
     SET_SW("tree_sticky", SettingsTreeSticky, 9, 0, 79, list_tree_sticky),
     SET_SW("scroll_past_end", SettingsScrollPastEnd, 9, 0, 84, list_scroll_past_end),

@@ -1737,6 +1737,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::FolderCardGlass: target=l.folder_glass_card;break;
     case I::FolderCardTags: target=l.list_style_row[9];break;
     case I::FolderCardFan: target=l.list_style_row[10];break;
+    case I::ArchiveCoverThumbnails: target=l.archive_cover_row;break;
     case I::SettingsClickOpen: target=l.click_open_card;break;
     case I::SettingsItemCheckboxes: target=l.item_checkbox_row;break;
     case I::ListMtimeHint: target=l.mtime_style_card;break;

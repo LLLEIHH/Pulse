@@ -1692,6 +1692,7 @@ struct WindowViewModel {
     bool settings_list_tag_names = false;
     bool settings_list_selection_outline = false;
     bool settings_list_thumbnail_badges = true;
+    bool settings_archive_cover_thumbnails = false;
     bool settings_folder_card_style = false;
     int settings_folder_card_preset = 0;
     bool settings_folder_card_photos = true;

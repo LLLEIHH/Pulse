@@ -69,6 +69,7 @@ inline std::optional<int> ActionDefault(I title) {
     case I::FolderCardPhotos: return p.folder_card_photos;
     case I::FolderCardTags: return p.folder_card_tags;
     case I::FolderCardFan: return p.folder_card_fan;
+    case I::ArchiveCoverThumbnails: return p.archive_cover_thumbnails;
     case I::MediaColumnsTitle: return p.media_columns;
     case I::SettingsTreeSticky: return p.list_tree_sticky;
     case I::SettingsScrollPastEnd: return p.list_scroll_past_end;

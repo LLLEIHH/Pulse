@@ -1318,6 +1318,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             toggle(lay.list_style_row[10],I::FolderCardFan,I::FolderCardFanDesc,L"\xE8A9",vm.settings_folder_card_fan,90);
             dim_end(dim);
         }
+        toggle(lay.archive_cover_row,I::ArchiveCoverThumbnails,I::ArchiveCoverThumbnailsDesc,L"\xE7B8",vm.settings_archive_cover_thumbnails,94);
         if(lay.thumb_cache_row.bottom>lay.thumb_cache_row.top) {
             // 缩略图缓存: usage bar against the 512 MB budget, then 清除缓存.
             const auto& r=lay.thumb_cache_row;

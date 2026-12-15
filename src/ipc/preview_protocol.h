@@ -85,6 +85,8 @@ constexpr uint32_t kPreviewRequestFlagPausedAnimation = 1u << 14;
 constexpr uint32_t kPreviewRequestFlagSharedSlot = 1u << 15;
 // Client understands the shorter portrait folder-card atlas; otherwise send the legacy square atlas.
 constexpr uint32_t kPreviewRequestFlagFolderPortraitAtlas = 1u << 16;
+// Grid tile requests may decode a picture inside ZIP/7z/RAR archives as the cover thumbnail.
+constexpr uint32_t kPreviewRequestFlagArchiveCover = 1u << 17;
 inline constexpr uint32_t PackStreamSheetChunk(uint32_t sheet_index, uint32_t chunk_index) noexcept {
     return ((sheet_index & 0xFFFFu) << 16) | (chunk_index & 0xFFFFu);
 }

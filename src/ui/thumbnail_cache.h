@@ -90,6 +90,10 @@ public:
     // Extra ipc::kPreviewRequestFlag* bits sent with every request of this
     // cache (the hover card's kPreviewRequestFlagCard).
     void SetRequestFlags(uint32_t flags) { extra_flags_ = flags; }
+    // Grid tiles of ZIP/7z/RAR archives only decode internal cover pictures when enabled.
+    void SetArchiveCoversEnabled(bool on) noexcept {
+        archive_covers_enabled_.store(on, std::memory_order_relaxed);
+    }
     // Non-zero: a request still unanswered after this long is given up as
     // soon as a request for another file is waiting - the host is restarted
     // rather than finishing a decode nobody is looking at any more.
@@ -484,6 +488,7 @@ private:
     std::unordered_map<uint64_t, StagedMicro> staged_micros_;
     std::atomic<bool> has_staged_micros_{false};
     std::atomic<bool> fast_scroll_glide_{false};
+    std::atomic<bool> archive_covers_enabled_{false};
     std::atomic<bool> warm_{false};
     std::atomic<bool> warm_primary_only_{false};
     uint64_t frame_ = 1;

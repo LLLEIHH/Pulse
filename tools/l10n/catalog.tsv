@@ -7419,3 +7419,5 @@ EjectEndUnavailable	IDS_EJECT_END_UNAVAILABLE	8892	无法安全结束此进程�
 EjectShowOwners	IDS_EJECT_SHOW_OWNERS	8893	查看全部进程	View all processes	檢視全部處理程序
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8894	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8895	下一个标签页	Next Tab	下一個分頁
+ArchiveCoverThumbnails	IDS_ARCHIVE_COVER_THUMBNAILS	8896	压缩包封面缩略图	Archive cover thumbnails	壓縮檔封面縮圖
+ArchiveCoverThumbnailsDesc	IDS_ARCHIVE_COVER_THUMBNAILS_DESC	8897	图标视图中将 ZIP、7z、RAR 等压缩包内的图片显示为封面缩略图；关闭后显示压缩包图标。	Show an image inside ZIP, 7z, or RAR archives as the grid cover thumbnail; turn off to show archive icons.	圖示檢視中將 ZIP、7z、RAR 等壓縮檔內的圖片顯示為封面縮圖；關閉後顯示壓縮檔圖示。

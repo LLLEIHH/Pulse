@@ -7392,6 +7392,8 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "查看全部进程"
     IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
     IDS_SHORTCUT_NEXT_TAB "下一个标签页"
+    IDS_ARCHIVE_COVER_THUMBNAILS "压缩包封面缩略图"
+    IDS_ARCHIVE_COVER_THUMBNAILS_DESC "图标视图中将 ZIP、7z、RAR 等压缩包内的图片显示为封面缩略图；关闭后显示压缩包图标。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14783,6 +14785,8 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "View all processes"
     IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
     IDS_SHORTCUT_NEXT_TAB "Next Tab"
+    IDS_ARCHIVE_COVER_THUMBNAILS "Archive cover thumbnails"
+    IDS_ARCHIVE_COVER_THUMBNAILS_DESC "Show an image inside ZIP, 7z, or RAR archives as the grid cover thumbnail; turn off to show archive icons."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

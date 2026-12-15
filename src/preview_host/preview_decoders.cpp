@@ -1886,6 +1886,7 @@ static bool AcceptsArchive(const DecodeRequest& q) {
 // archive-plugin-required for 7z/RAR). Cloud placeholders are never read.
 static bool HasArchiveCover(const DecodeRequest& q) {
     return q.grid && !q.offline &&
+        (q.request.flags & ipc::kPreviewRequestFlagArchiveCover) != 0 &&
         IsOneOf(q.extension, {L".zip", L".cbz", L".7z", L".cb7", L".rar", L".cbr"});
 }
 static DecodeStep RunArchive(const DecodeRequest& q, DecodeResult& r) {

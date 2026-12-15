@@ -98,6 +98,8 @@ constexpr SettingDestination destinations[] = {
     {I::FolderCardGlass, 9, 0, I::FolderCardGlassDesc, I::SettingsSecListLook},
     {I::FolderCardTags, 9, 0, I::FolderCardTagsDesc, I::SettingsSecListLook},
     {I::FolderCardFan, 9, 0, I::FolderCardFanDesc, I::SettingsSecListLook},
+    {I::ArchiveCoverThumbnails, 9, 0, I::ArchiveCoverThumbnailsDesc, I::SettingsSecListLook,
+        L"压缩包|封面|缩略图|zip|7z|rar|archive cover"},
     {I::ThumbCache, 9, 0, I::ThumbCacheDesc, I::SettingsSecListLook,
         L"缩略图缓存|thumbnail cache"},
     {I::AliasMark, 9, 0, I::AliasMarkDesc, I::SettingsSecListLook},

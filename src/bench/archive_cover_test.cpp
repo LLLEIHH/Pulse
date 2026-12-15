@@ -155,10 +155,11 @@ bool Write7z(const std::filesystem::path& path, const std::string& name,
 }
 
 bool RequestGrid(pulse_test::Host& host, const std::filesystem::path& path,
-                 pulse_test::Result& result) {
+                 pulse_test::Result& result, bool archive_cover = true) {
+    uint32_t flags = pulse::ipc::kPreviewRequestFlagGrid;
+    if (archive_cover) flags |= pulse::ipc::kPreviewRequestFlagArchiveCover;
     return host.Request(path.wstring(), result, MAXDWORD, 256,
-                        pulse::ipc::PreviewRequestKind::Content,
-                        pulse::ipc::kPreviewRequestFlagGrid);
+                        pulse::ipc::PreviewRequestKind::Content, flags);
 }
 
 } // namespace
@@ -194,6 +195,12 @@ int wmain() {
         if (!grid_ok) std::wprintf(L"  kind=%u width=%u height=%u pixels=%zu error=%ls\n",
             static_cast<unsigned>(grid.response.kind), grid.response.width, grid.response.height,
             grid.pixels.size(), grid.error.c_str());
+
+        // 1b. Grid request without kPreviewRequestFlagArchiveCover stays off (no bitmap cover).
+        pulse_test::Result disabled_grid;
+        const bool disabled_ok = RequestGrid(host, png_zip, disabled_grid, false) &&
+            disabled_grid.response.kind != ipc::PreviewContentKind::Bitmap && disabled_grid.pixels.empty();
+        Check(disabled_ok, "ZIP cover.png grid request without archive-cover flag returns no bitmap");
 
         // 2. The same ZIP outside the grid keeps the built-in archive tree.
         pulse_test::Result tree;
