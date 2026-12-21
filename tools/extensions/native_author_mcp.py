@@ -21,6 +21,7 @@ import native_strings
 import offline_manifest
 import project_creator
 import pulse_ext
+import template_catalog
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_MESSAGE = 1024 * 1024
@@ -154,24 +155,6 @@ def validate(arguments, spec):
                 raise AuthorError(key + ' must be one of: ' + ', '.join(field_spec['enum']))
 
 
-def _reference_samples(sdk_root):
-    samples_dir = Path(sdk_root) / 'sdk/native/samples'
-    if not samples_dir.is_dir() or samples_dir.is_symlink():
-        return []
-    items = []
-    for entry in sorted(samples_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-        if (entry / 'CMakeLists.txt').is_file() and (entry / 'plugin.cpp').is_file():
-            items.append(dict(
-                name=entry.name,
-                path=entry.relative_to(sdk_root).as_posix(),
-                hasManifest=(entry / 'manifest.json').is_file(),
-                hasReadme=(entry / 'README.md').is_file(),
-            ))
-    return items
-
-
 _ENV_LINE_RE = re.compile(
     r'(?im)^(?:SET\s+)?(?:PATH|PATHEXT|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|'
     r'USERNAME|USERDOMAIN|HOMEDRIVE|HOMEPATH|SYSTEMROOT|WINDIR|COMSPEC|'
@@ -185,8 +168,11 @@ _EXTERNAL_PATH_RE = re.compile(
 def _redact_text(text, workspace):
     if not isinstance(text, str) or not text:
         return text
-    ws_resolved = Path(workspace).resolve()
-    ws_backslash = str(ws_resolved)
+    # A runner may log its configured short path (e.g. RUNNER~1) or the
+    # resolved long path. Only compare the two known roots. Never resolve
+    # a path taken from an untrusted log or follow it to a network share.
+    configured = Path(workspace).absolute()
+    ws_resolved = configured.resolve()
     ws_slash = ws_resolved.as_posix()
     redacted = _ENV_LINE_RE.sub('<redacted-env>', text)
 
@@ -202,9 +188,10 @@ def _redact_text(text, workspace):
             return '<workspace>/' + suffix
         return '<redacted-path>'
 
-    for prefix in (ws_backslash, ws_slash):
+    prefixes = {str(ws_resolved), ws_slash, str(configured), configured.as_posix()}
+    for prefix in sorted(prefixes, key=len, reverse=True):
         if prefix:
-            pattern = re.compile(re.escape(prefix), re.IGNORECASE)
+            pattern = re.compile(re.escape(prefix) + r"""(?=$|[\\/\s"'<>|*?,;)])""", re.IGNORECASE)
             redacted = pattern.sub('<workspace>', redacted)
     redacted = redacted.replace('<workspace>\\', '<workspace>/')
     redacted = _EXTERNAL_PATH_RE.sub(_replace_path, redacted)
@@ -331,7 +318,8 @@ def _compare_catalogs(expected, actual):
 
 class Author:
     def __init__(self, workspace, sdk, pulse=None):
-        self.workspace = Path(workspace).resolve()
+        self._log_workspace = Path(workspace).absolute()
+        self.workspace = self._log_workspace.resolve()
         self.sdk = Path(sdk).resolve()
         self.pulse = Path(pulse).resolve() if pulse is not None else None
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -476,7 +464,7 @@ class Author:
                     else:
                         filtered[k] = v
                 parsed = filtered
-            startup_status = _redact_data(parsed, self.workspace)
+            startup_status = _redact_data(parsed, self._log_workspace)
             break
 
         # 2. Persistent audit records under extension-audit/
@@ -493,7 +481,7 @@ class Author:
             status_raw = _read_bounded_text(status_file, 65536)
             if status_raw is not None and audit_status is None:
                 try:
-                    audit_status = _redact_data(json.loads(status_raw), self.workspace)
+                    audit_status = _redact_data(json.loads(status_raw), self._log_workspace)
                 except ValueError:
                     pass
             for seg in sorted(audit_dir.iterdir(), key=lambda p: p.name):
@@ -511,7 +499,7 @@ class Author:
                         if isinstance(arr, list):
                             for obj in arr:
                                 if isinstance(obj, dict) and _matches_package(obj, package_id):
-                                    audit_events.append(_redact_data(obj, self.workspace))
+                                    audit_events.append(_redact_data(obj, self._log_workspace))
                             continue
                     except ValueError:
                         pass
@@ -524,7 +512,7 @@ class Author:
                     except ValueError:
                         continue
                     if isinstance(obj, dict) and _matches_package(obj, package_id):
-                        audit_events.append(_redact_data(obj, self.workspace))
+                        audit_events.append(_redact_data(obj, self._log_workspace))
         if len(audit_events) > max_events:
             audit_events = audit_events[-max_events:]
 
@@ -559,7 +547,7 @@ class Author:
                         parts = line.split('\t')
                         parsed_entry = {'packageId': parts[0], 'details': parts[1:]}
                     if _matches_package(parsed_entry, package_id):
-                        redacted_entry = _redact_data(parsed_entry, self.workspace)
+                        redacted_entry = _redact_data(parsed_entry, self._log_workspace)
                         if redacted_entry not in crash_markers[bucket]:
                             crash_markers[bucket].append(redacted_entry)
 
@@ -571,8 +559,8 @@ class Author:
                     lines = [ln for ln in ctext.splitlines() if ln.strip() and _matches_package(ln, package_id)]
                     if lines:
                         crash_reports.append({
-                            'source': _redact_text(str(crash_file), self.workspace),
-                            'lines': [_redact_text(ln, self.workspace) for ln in lines[-50:]],
+                            'source': _redact_text(str(crash_file), self._log_workspace),
+                            'lines': [_redact_text(ln, self._log_workspace) for ln in lines[-50:]],
                         })
             crashes_dir = profile_dir / 'Diagnostics/Crashes'
             if crashes_dir.is_dir() and not crashes_dir.is_symlink():
@@ -588,8 +576,8 @@ class Author:
                                 cobj = json.loads(ctext)
                                 if _matches_package(cobj, package_id):
                                     crash_reports.append({
-                                        'source': _redact_text(str(item), self.workspace),
-                                        'report': _redact_data(cobj, self.workspace),
+                                        'source': _redact_text(str(item), self._log_workspace),
+                                        'report': _redact_data(cobj, self._log_workspace),
                                     })
                                 continue
                             except ValueError:
@@ -597,8 +585,8 @@ class Author:
                         lines = [ln for ln in ctext.splitlines() if ln.strip() and _matches_package(ln, package_id)]
                         if lines:
                             crash_reports.append({
-                                'source': _redact_text(str(item), self.workspace),
-                                'lines': [_redact_text(ln, self.workspace) for ln in lines[-50:]],
+                                'source': _redact_text(str(item), self._log_workspace),
+                                'lines': [_redact_text(ln, self._log_workspace) for ln in lines[-50:]],
                             })
 
         process_log_tail = None
@@ -606,11 +594,11 @@ class Author:
             for log_name in ('extension-store-process.log', 'extension-dev-process.log'):
                 ltext = _read_bounded_text(profile_dir / log_name, 16384, tail=True)
                 if ltext is not None:
-                    process_log_tail = _redact_text(ltext, self.workspace)
+                    process_log_tail = _redact_text(ltext, self._log_workspace)
                     break
 
         return dict(
-            profile=_redact_text(str(profile_dir), self.workspace) if profile_dir is not None else None,
+            profile=_redact_text(str(profile_dir), self._log_workspace) if profile_dir is not None else None,
             packageId=package_id,
             redacted=True,
             environmentIncluded=False,
@@ -666,23 +654,10 @@ class Author:
             if cancelled.is_set():
                 raise AuthorError('cancelled')
             if name == 'native_sdk_describe':
-                packable_templates = list(project_creator.templates(self.sdk))
-                abi_samples = list(project_creator.abi_samples(self.sdk))
-                ref_samples = _reference_samples(self.sdk)
-                catalog = json.loads(self.catalog.read_text(encoding='utf-8'))
-                if 'interface' in arguments:
-                    contract = next((item for item in catalog['interfaces'] if item['name'] == arguments['interface']), None)
-                    if contract is None:
-                        raise AuthorError('unknown SDK interface')
-                else:
-                    contract = [dict(name=item['name'], version=item['version'], header=item.get('header'),
-                                     documentation=item.get('documentation')) for item in catalog['interfaces']]
                 value = dict(
-                    interfaces=contract,
-                    templates=packable_templates,
-                    abiSamples=abi_samples,
-                    referenceSamples=ref_samples,
-                    sdkPreview=catalog.get('sdkPreview'),
+                    **template_catalog.capabilities(self.sdk, interface=arguments.get('interface'), full_contract=True),
+                    templates=list(project_creator.templates(self.sdk)),
+                    abiSamples=list(project_creator.abi_samples(self.sdk)),
                     workspace=str(self.workspace),
                     requirements='Windows x64 Visual Studio developer environment (auto-discovered via vswhere/vcvars64.bat), CMake 3.25+, Ninja, Python 3',
                     installStore=str(self.workspace / '.pulse-author/extensions'),
@@ -895,7 +870,7 @@ class Author:
                         hostInterfaces=[dict(name=item['name'], version=item['version']) for item in (actual or {}).get('interfaces', [])],
                     )
             return dict(ok=True, result=value, commands=commands)
-        except (AuthorError, OSError, ValueError, subprocess.SubprocessError) as error:
+        except (AuthorError, OSError, ValueError, project_creator.ProjectCreationError, subprocess.SubprocessError) as error:
             return dict(ok=False, error=str(error), commands=commands)
 
 
