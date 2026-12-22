@@ -76,7 +76,10 @@ std::vector<IndexedFolderSize> Engine::FolderSizes(const std::vector<std::wstrin
     for (int attempt = 0; attempt < 2; ++attempt) {
         {
             std::shared_lock lock(mutex_);
-            if (!ready_ || building_ || folder_size_gap_) return result;
+            if (!ready_ || building_ || folder_size_gap_) {
+                if (folder_size_background_) folder_size_wanted_ = true;
+                return result;
+            }
             std::vector<int32_t> ids(paths.size(), -1);
             if (!FolderSizeIdsLocked(paths, ids)) return result;
             if (folder_sizes_.Valid()) {

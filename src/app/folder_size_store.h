@@ -35,6 +35,9 @@ public:
         // Cleared by unavailable answers (journal gap, totals building) and
         // failed connections; never persisted.
         bool index_current = false;
+        // True after invalidation or disk-cache restore until a fresh index answer arrives.
+        bool index_stale = false;
+        uint8_t index_miss_count = 0;
         uint64_t completed = 0, not_before = 0;
         uint64_t revision = 0, request_epoch = 0, watch_generation = 0;
         Recency::iterator position;

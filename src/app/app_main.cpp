@@ -2073,7 +2073,10 @@ static void StartSearchServices(AppState& s) {
     if (s.isolatedTest || s.shot.active) return;
     const HWND service_window = ServiceWindow(s);
     // Search off: no index client, so nothing starts the service or a helper.
-    if (s.appPrefs.search_enabled) s.index.Start(service_window, WM_INDEX_NOTIFY, WM_INDEX_SEARCH);
+    if (s.appPrefs.search_enabled) {
+        s.index.Start(service_window, WM_INDEX_NOTIFY, WM_INDEX_SEARCH);
+        s.index.RefreshVolumesAsync();
+    }
     StartChangeTracking(s);
     if (s.appPrefs.search_enabled) {
         s.networkIndex.Start(service_window, WM_NETWORK_INDEX_NOTIFY, WM_NETWORK_INDEX_SEARCH);

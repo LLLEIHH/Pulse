@@ -68,6 +68,8 @@ public:
     FolderSizes& operator=(const FolderSizes&) = delete;
     void SetCachePath(std::function<std::wstring()> path);
     void SetIndexEnabled(bool enabled);
+    // Optional callback to wake an idle-exited index host when unresolved folders need estimates.
+    void SetIndexWake(std::function<void()> wake);
     // How much an automatic walk may do at normal pace (tests;
     // 0 keeps the default of 3,000,000 entries / 60 s of walking).
     void SetAutomaticBudget(uint64_t entries, uint64_t active_ms);

@@ -299,6 +299,73 @@ bool RunFolderSizeIndexClientTest(const std::filesystem::path& fixture, std::ofs
               "disconnected index service does not prevent exact local scan");
         sizes.Stop();
     }
+    pipe.disconnect = false;
+    pipe.available = true;
+    pipe.bytes = 3200;
+    Sleep(20);
+    {
+        // Runtime toggle: SetIndexEnabled(false -> true) must still start index queries
+        // even after the background scan/probe worker is already running.
+        check(wait([&] { return pipe.listening.load(); }), "dynamic-enable fixture pipe is listening");
+        FolderSizes sizes;
+        sizes.SetIndexEnabled(false);
+        sizes.Probe({nested});
+        check(wait([&] { return sizes.Content(nested) != 0; }), "probe starts scan worker before index is enabled");
+        sizes.SetIndexEnabled(true);
+        sizes.Sync({{estimate_root.wstring(), true, false}}, {});
+        check(wait([&] {
+            const auto value = sizes.Get(estimate_root.wstring());
+            return value.state == FolderSizeState::Indexed && value.bytes == 3200;
+        }), "enabling index after worker start delivers indexed folder sizes");
+        sizes.Stop();
+    }
+    Sleep(20);
+    {
+        // Waking an asleep host must retry promptly instead of waiting 30 s behind steady-state backoff.
+        pipe.disconnect = true;
+        pipe.bytes = 3600;
+        check(wait([&] { return pipe.listening.load(); }), "wake-retry fixture pipe is listening");
+        ScanStartGate gate;
+        FolderSizes sizes;
+        gate.Hold(sizes);
+        std::atomic<unsigned> wakes{0};
+        sizes.SetIndexWake([&] {
+            ++wakes;
+            pipe.disconnect = false;
+        });
+        const auto start = GetTickCount64();
+        sizes.Sync({{estimate_root.wstring(), true, false}}, {});
+        check(wait([&] {
+            const auto value = sizes.Get(estimate_root.wstring());
+            return wakes.load() > 0 && value.state == FolderSizeState::Indexed && value.bytes == 3600;
+        }) && GetTickCount64() - start < 2000,
+              "failed index connection wakes host and retries promptly instead of backing off 30 s");
+        gate.Release();
+        sizes.Stop();
+    }
+    Sleep(20);
+    {
+        // Totals still building on the host (available=false) should re-poll quickly instead of waiting 5 s.
+        pipe.disconnect = false;
+        pipe.available = false;
+        pipe.bytes = 4000;
+        check(wait([&] { return pipe.listening.load(); }), "building-retry fixture pipe is listening");
+        const auto before = pipe.requests.load();
+        ScanStartGate gate;
+        FolderSizes sizes;
+        gate.Hold(sizes);
+        const auto start = GetTickCount64();
+        sizes.Sync({{estimate_root.wstring(), true, false}}, {});
+        check(wait([&] { return pipe.requests.load() > before; }), "initial building poll reaches host");
+        pipe.available = true;
+        check(wait([&] {
+            const auto value = sizes.Get(estimate_root.wstring());
+            return value.state == FolderSizeState::Indexed && value.bytes == 4000;
+        }) && GetTickCount64() - start < 1500,
+              "unavailable building response retries promptly instead of waiting 5 s");
+        gate.Release();
+        sizes.Stop();
+    }
     return ok;
 }
 }

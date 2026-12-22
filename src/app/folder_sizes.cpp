@@ -160,6 +160,7 @@ struct FolderSizes::Impl {
     std::vector<std::wstring> probe_wanted;
     uint64_t probe_events = 0;
     std::function<std::wstring()> cache_path;
+    std::function<void()> index_wake;
     std::thread worker, index_worker;
     // Set by every thread that changes what the window shows. The first change
     // after the window took the last batch also wakes it (SetChangeNotify), so
@@ -183,6 +184,7 @@ struct FolderSizes::Impl {
     // confirmed again only moves its verified time, which waits for the final
     // save (stamps_dirty) instead of rewriting the file every 3 s.
     uint64_t scope = 0, watch_sequence = 0, dirty_revision = 0, saved_revision = 0;
+    uint64_t index_generation = 0, index_wake_until = 0, wake_window_until = 0;
     bool stamps_dirty = false;
     // Set under mutex with every notify: work arrived since Run's last pass,
     // which may have been outside the lock when the notify fired.
@@ -438,59 +440,93 @@ struct FolderSizes::Impl {
     void RunIndex() {
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         index::IndexFeedConnection connection(index_cancel);
-        uint64_t seen_scope = 0, next_poll = 0;
+        uint64_t seen_scope = 0, seen_index_gen = 0, next_poll = 0;
         size_t cursor = 0;
         while (!stopping) {
             std::vector<std::wstring> paths;
             std::vector<std::pair<uint64_t, uint64_t>> versions;
+            std::vector<bool> urgent;
+            std::function<void()> wake_cb;
+            bool needs_wake = false;
             uint64_t request_scope = 0;
             bool more = false;
             {
                 std::unique_lock lock(mutex);
-                if (seen_scope != scope) { seen_scope = scope; next_poll = 0; cursor = 0; }
+                if (!index_enabled) {
+                    wake.wait(lock, [&] { return stopping.load() || index_enabled; });
+                    next_poll = 0; cursor = 0;
+                    continue;
+                }
+                if (seen_scope != scope || seen_index_gen != index_generation) {
+                    seen_scope = scope; seen_index_gen = index_generation; next_poll = 0; cursor = 0;
+                }
                 const auto now = GetTickCount64();
                 if (now < next_poll) {
                     wake.wait_for(lock, std::chrono::milliseconds(std::min<uint64_t>(next_poll - now, 250)));
                     continue;
                 }
                 Order eligible;
+                uint64_t earliest = now + 1000;
                 for (const auto& demand : order) {
                     if (!demand->second) continue;
                     const auto& path = demand->first;
                     const auto entry = store.entries.find(path);
                     if (entry == store.entries.end() ||
-                        manual.contains(path) || NetworkPath(path) || now < entry->second.next_index_at ||
+                        manual.contains(path) || NetworkPath(path) ||
                         (entry->second.value.source == FolderSizeSource::Scan && entry->second.value.has_value &&
                          entry->second.value.state != FolderSizeState::Calculating)) continue;
+                    if (now < entry->second.next_index_at) {
+                        if (entry->second.next_index_at < earliest) earliest = entry->second.next_index_at;
+                        continue;
+                    }
                     eligible.push_back(demand);
                 }
-                if (eligible.empty()) { next_poll = now + 1000; continue; }
+                if (eligible.empty()) { next_poll = earliest; continue; }
                 // Copy only the batch that outlives the lock for IPC.
                 const auto count = (std::min<size_t>)(eligible.size(), index::kFolderSizeBatch);
                 paths.reserve(count);
                 versions.reserve(count);
+                urgent.reserve(count);
                 for (size_t i = 0; i < count; ++i) {
                     const auto& path = eligible[(cursor + i) % eligible.size()]->first;
                     paths.push_back(path);
                     auto& entry = store.entries.at(path);
                     versions.emplace_back(entry.revision, entry.request_epoch);
+                    const bool want_answer = !entry.value.has_value || entry.index_stale;
+                    urgent.push_back(want_answer);
+                    needs_wake |= want_answer;
                     entry.next_index_at = now + 30000;
                 }
                 cursor = (cursor + index::kFolderSizeBatch) % eligible.size();
                 // Remaining paths follow at once: automatic scans only wait
                 // 150 ms for an index answer before starting.
                 more = eligible.size() > count;
+                if (needs_wake && index_wake && now >= index_wake_until)
+                    wake_cb = index_wake;
                 if (!stopping && index_cancel) ResetEvent(index_cancel);
                 request_scope = scope; ++stats.index_queries;
             }
             std::vector<index::IndexedFolderSize> values;
             const bool received = connection.FolderSizes(paths, values);
-            index_reachable = received;
+            bool woke_host = false;
+            if (!received && wake_cb && !stopping) {
+                wake_cb();
+                woke_host = true;
+            }
             {
                 std::lock_guard lock(mutex);
+                if (stopping || !index_enabled) continue;
+                index_reachable = received;
                 const auto answered = GetTickCount64();
-                next_poll = answered + (received ? (more ? 0 : 1000) : 2000);
-                if (stopping) continue;
+                if (received) {
+                    index_wake_until = 0;
+                    wake_window_until = 0;
+                } else if (woke_host) {
+                    index_wake_until = answered + 10000;
+                    wake_window_until = answered + 8000;
+                }
+                const bool waking = !received && answered < wake_window_until;
+                uint64_t next_retry = answered + (received ? (more ? 0 : 1000) : (waking ? 350 : 2000));
                 kick = true;  // an answer can grant or revoke index authority
                 (void)request_scope;
                 for (size_t i = 0; i < paths.size(); ++i) {
@@ -507,6 +543,8 @@ struct FolderSizes::Impl {
                     entry.index_wait_until = 0;
                     entry.index_current = received && i < values.size() && values[i].available;
                     if (received && i < values.size() && values[i].available) {
+                        entry.index_stale = false;
+                        entry.index_miss_count = 0;
                         if (!entry.value.has_value || entry.value.bytes != values[i].bytes ||
                             entry.value.source != FolderSizeSource::Index) {
                             entry.value = {FolderSizeState::Indexed, values[i].bytes, true};
@@ -516,12 +554,25 @@ struct FolderSizes::Impl {
                         entry.value.verified_at = folder_size::NowUtcMs();
                         stamps_dirty = true;
                     } else if (received && i < values.size()) {
-                        // Totals may still be building in the service: ask again soon.
-                        entry.next_index_at = (std::min)(entry.next_index_at, answered + 5000);
+                        // Totals may still be building in the service: poll quickly at first,
+                        // then settle to 5 s for volumes not covered by the index.
+                        if (entry.index_miss_count < 255) ++entry.index_miss_count;
+                        const uint64_t retry_ms = entry.index_miss_count <= 3 ? 250 :
+                                                  entry.index_miss_count <= 6 ? 1000 : 5000;
+                        const uint64_t retry_at = answered + retry_ms;
+                        entry.next_index_at = (std::min)(entry.next_index_at, retry_at);
+                        if (!more) next_retry = (std::min)(next_retry, retry_at);
+                    } else if (!received && urgent[i]) {
+                        // Do not trap unresolved folders behind the 30 s steady-state interval
+                        // when the index host was asleep or restarting.
+                        const uint64_t retry_at = answered + (waking ? 350 : 2000);
+                        entry.next_index_at = (std::min)(entry.next_index_at, retry_at);
+                        if (!more) next_retry = (std::min)(next_retry, retry_at);
                     }
                     // An unavailable poll does not turn a retained estimate into a
                     // different list label. Its timestamp remains available in details.
                 }
+                next_poll = next_retry;
             }
             wake.notify_all();
         }
@@ -560,6 +611,8 @@ struct FolderSizes::Impl {
                     !(restaled && is_root);
             }
             entry->completed = now;
+            entry->index_stale = false;
+            entry->index_miss_count = 0;
             entry->work = {};
             entry->work.skipped = subtree.value.skipped; entry->work.issues = subtree.value.issues;
             const bool incomplete = !subtree.value.has_value || subtree.value.partial;
@@ -645,6 +698,7 @@ struct FolderSizes::Impl {
                 if (!entry->value.has_value || value.source == FolderSizeSource::Scan) {
                     entry->value = value;
                     entry->completed = GetTickCount64();
+                    if (value.source == FolderSizeSource::Index) entry->index_stale = true;
                     if (value.partial) entry->not_before = entry->completed + kFailureBackoffMs;
                 }
             }
@@ -979,9 +1033,36 @@ void FolderSizes::SetAutomaticBudget(uint64_t entries, uint64_t active_ms) {
     impl_->auto_budget_ms = active_ms ? active_ms : kAutoBudgetMs;
 }
 void FolderSizes::SetScanPacing(uint64_t pause_after_ms) { impl_->pause_after_ms = pause_after_ms; }
-void FolderSizes::SetIndexEnabled(bool enabled) {
+void FolderSizes::SetIndexWake(std::function<void()> wake) {
     std::lock_guard lock(impl_->mutex);
-    if (!impl_->worker.joinable()) impl_->index_enabled = enabled;
+    if (!impl_->index_wake || !wake) impl_->index_wake = std::move(wake);
+}
+void FolderSizes::SetIndexEnabled(bool enabled) {
+    auto& state = *impl_;
+    std::lock_guard lock(state.mutex);
+    if (state.index_enabled == enabled) return;
+    state.index_enabled = enabled;
+    ++state.index_generation;
+    if (enabled) {
+        state.index_reachable = true;
+        state.index_wake_until = 0;
+        state.wake_window_until = 0;
+        for (auto& [path, entry] : state.store.entries) {
+            entry.next_index_at = 0;
+            entry.index_miss_count = 0;
+            if (entry.value.source == FolderSizeSource::Index) entry.index_stale = true;
+        }
+        if (!state.stopping && !state.wanted.empty() && !state.index_worker.joinable())
+            state.index_worker = std::thread([&state] { state.RunIndex(); });
+    } else {
+        if (state.index_cancel) SetEvent(state.index_cancel);
+        for (auto& [path, entry] : state.store.entries) {
+            entry.index_wait_until = 0;
+            entry.index_current = false;
+        }
+    }
+    state.kick = true;
+    state.wake.notify_all();
 }
 void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::wstring> requested_roots) {
     auto& state = *impl_;

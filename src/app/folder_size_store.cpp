@@ -47,6 +47,8 @@ void Store::MarkStale(Entry& entry, uint64_t now, uint64_t delay, bool restart) 
     // Keep failure backoff across notifications. Explicit Calculate clears it.
     entry.not_before = (std::max)(entry.not_before, now + delay);
     entry.next_index_at = 0;
+    entry.index_stale = true;
+    entry.index_miss_count = 0;
     // A walk in progress keeps going: the newer revision makes its result a
     // snapshot that is refreshed afterwards (restarting it on every change
     // never finished in busy folders). Anything else is superseded, and so is

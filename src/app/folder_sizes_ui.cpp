@@ -155,6 +155,8 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
     }
     const bool probe_index = (s.isolatedTest || s.shot.active) &&
         GetEnvironmentVariableW(L"PULSE_TEST_FOLDER_INDEX", nullptr, 0) > 0;
+    if (!s.isolatedTest && !s.shot.active)
+        s.folderSizes.SetIndexWake([&index = s.index] { index.RefreshVolumesAsync(); });
     s.folderSizes.SetIndexEnabled(((!s.isolatedTest && !s.shot.active) || probe_index) && s.appPrefs.search_enabled);
     s.folderSizes.Sync(std::move(requests), std::move(roots));
     // Same visibility rule as the listing: a folder holding only entries the

@@ -299,6 +299,7 @@ void ApplySearchSwitch(AppState& s, bool purge_index) {
     } else if (!s.isolatedTest && !s.shot.active) {
         const HWND service_window = ServiceWindow(s);
         s.index.Start(service_window, WM_INDEX_NOTIFY, WM_INDEX_SEARCH);
+        s.index.RefreshVolumesAsync();
         s.networkIndex.Start(service_window, WM_NETWORK_INDEX_NOTIFY, WM_NETWORK_INDEX_SEARCH);
         s.contentSearch.Start(service_window, WM_CONTENT_SEARCH,
             s.contentIndexObserver ? index::ContentAgentMode::Observer : index::ContentAgentMode::Instant);

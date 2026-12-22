@@ -4995,7 +4995,12 @@ void Engine::Worker() {
         tracking_watch_mask_ = ComputeTrackingWatchMask(online);
         DWORD wait_ms = 15000;
         const ULONGLONG wait_now = GetTickCount64();
-        if (topology_dirty_.load() || rebuild_requested_.load()) {
+        bool folder_totals_due = false;
+        if (folder_size_wanted_ && ready_ && !building_ && !folder_size_gap_) {
+            std::shared_lock<std::shared_mutex> lock(mutex_);
+            folder_totals_due = !folder_sizes_.Valid() && wait_now >= folder_size_retry_after_;
+        }
+        if (topology_dirty_.load() || rebuild_requested_.load() || folder_totals_due) {
             wait_ms = 0;
         } else {
             const std::vector<std::wstring> queued_reconciles = [this] {
