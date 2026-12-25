@@ -15,6 +15,7 @@ add_executable(pulse_file_save_model_test src/bench/file_save_model_test.cpp src
 add_executable(pulse_file_save_path_model_test EXCLUDE_FROM_ALL src/bench/file_save_model_test.cpp
     src/ui/file_save_model.cpp src/ui/file_save_revalidation.cpp src/ui/file_save_access_policy.cpp)
 target_compile_definitions(pulse_file_save_path_model_test PRIVATE PULSE_SAVE_PATH_PIPELINE_TEST=1)
+target_link_libraries(pulse_file_save_path_model_test PRIVATE mpr)
 
 add_executable(pulse_file_save_revalidation_test src/bench/file_save_revalidation_test.cpp
     src/ui/file_save_revalidation.cpp src/ui/file_save_model.cpp)
@@ -185,7 +186,7 @@ add_executable(pulse_file_save_access_policy_test
     src/ui/file_save_access_policy.cpp
     src/ui/file_save_revalidation.cpp
     src/ui/file_save_model.cpp)
-target_link_libraries(pulse_file_save_access_policy_test PRIVATE advapi32)
+target_link_libraries(pulse_file_save_access_policy_test PRIVATE advapi32 mpr)
 add_executable(pulse_native_file_type_index_test EXCLUDE_FROM_ALL src/bench/native_file_type_index_test.cpp)
 target_link_libraries(pulse_native_file_type_index_test PRIVATE ole32 shell32 uuid)
 
@@ -305,4 +306,4 @@ add_executable(pulse_picker_open_missing_validated_test EXCLUDE_FROM_ALL
     src/ipc/picker_protocol.cpp
     src/ipc/picker_remote_protocol.cpp)
 target_link_libraries(pulse_picker_open_missing_validated_test PRIVATE
-    pulse_fs_watch pulse_localization pulse_runtime_log ole32 shell32 user32 uuid advapi32)
+    pulse_fs_watch pulse_localization pulse_runtime_log ole32 shell32 user32 uuid advapi32 mpr)

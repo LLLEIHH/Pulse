@@ -361,6 +361,14 @@ std::future<std::vector<SidebarItem>> ReadSidebarDrives() {
     return result;
 }
 
+std::future<std::vector<app::PickerDriveCapacity>> ReadSidebarDriveCapacities(std::vector<std::wstring> roots) {
+    std::packaged_task<std::vector<app::PickerDriveCapacity>()> task(
+        [roots = std::move(roots)] { return app::PickerSidebarDriveCapacities(roots); });
+    auto result = task.get_future();
+    std::thread(std::move(task)).detach();
+    return result;
+}
+
 // "\\server\share" reads better whole than as just "share".
 bool IsShareRootName(const std::wstring& path) {
     return path.rfind(L"\\\\", 0) == 0 && PickerParent(path).empty();
@@ -368,9 +376,7 @@ bool IsShareRootName(const std::wstring& path) {
 
 // "\\server" lists its shares but is not itself a folder a caller can receive.
 bool IsNetworkServerRoot(std::wstring_view path) {
-    if (path.size() < 3 || !path.starts_with(L"\\\\") || path[2] == L'?' || path[2] == L'.') return false;
-    while (path.size() > 2 && path.back() == L'\\') path.remove_suffix(1);
-    return path.size() > 2 && path.find(L'\\', 2) == std::wstring_view::npos;
+    return picker_navigation::IsServerRoot(path);
 }
 
 std::wstring ErrorText(DWORD error, const std::wstring& path) {
@@ -2256,11 +2262,40 @@ private:
         }
     }
     void AcceptSidebarDrives() {
-        if (!pending_drives_.valid() ||
-            pending_drives_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
-        try { drives_ = pending_drives_.get(); } catch (...) { return; }
-        if (current_.empty()) RefreshDrivesFromListing();
-        Invalidate();
+        bool changed = false;
+        if (pending_drives_.valid() &&
+            pending_drives_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+            try {
+                drives_ = pending_drives_.get();
+                changed = true;
+            } catch (...) {}
+            if (changed) {
+                if (current_.empty()) RefreshDrivesFromListing();
+                std::vector<std::wstring> missing;
+                for (const SidebarItem& item : drives_) {
+                    if (item.is_drive && item.total_bytes == 0 && !item.path.empty())
+                        missing.push_back(item.path);
+                }
+                if (!missing.empty() && !pending_drive_capacities_.valid()) {
+                    try { pending_drive_capacities_ = ReadSidebarDriveCapacities(std::move(missing)); } catch (...) {}
+                }
+            }
+        }
+        if (pending_drive_capacities_.valid() &&
+            pending_drive_capacities_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+            try {
+                const auto capacities = pending_drive_capacities_.get();
+                for (const auto& cap : capacities) {
+                    if (!cap.total_bytes) continue;
+                    for (SidebarItem& item : drives_) {
+                        if (!SamePickerPath(item.path, cap.path) || item.total_bytes) continue;
+                        app::ApplyDriveCapacity(item, cap.free_bytes, cap.total_bytes);
+                        changed = true;
+                    }
+                }
+            } catch (...) {}
+        }
+        if (changed) Invalidate();
     }
 
     void RefreshSharedPlaces() {
@@ -3700,7 +3735,7 @@ private:
     }
 
     void BuildSidebar() {
-        if (pending_drives_.valid()) AcceptSidebarDrives();
+        if (pending_drives_.valid() || pending_drive_capacities_.valid()) AcceptSidebarDrives();
         vm_.sidebar.clear();
         if (navigation_root_.Active()) { navigation_root_.Append(vm_.sidebar); return; }
         common_rows_ = CommonRows();
@@ -5006,9 +5041,13 @@ private:
             return;
         }
         if (!loader_) return;
-        const auto archive_path = NormalizePickerInput(text);
-        if (options_.archive && options_.archive->Contains(archive_path)) {
-            Navigate(archive_path, true);
+        const auto normalized = NormalizePickerInput(text);
+        if (picker_navigation::IsServerRoot(normalized)) {
+            Navigate(normalized, true);
+            return;
+        }
+        if (options_.archive && options_.archive->Contains(normalized)) {
+            Navigate(normalized, true);
             return;
         }
         validation_navigation_only_ = true;
@@ -10870,7 +10909,7 @@ private:
             if (search_due_ && wparam != kSearchTimer && GetTickCount64() >= search_due_) ApplySearchNow();
             if (wparam == kBandizipReloadTimer) { ConsumeBandizipReload(true); return 0; }
             if (wparam == kMediaColumnsTimer) {
-                if (pending_drives_.valid()) AcceptSidebarDrives();
+                if (pending_drives_.valid() || pending_drive_capacities_.valid()) AcceptSidebarDrives();
                 RefreshMediaRows();
                 return 0;
             }
@@ -11543,6 +11582,7 @@ private:
     std::vector<PickerKnownFolder> known_folders_;
     std::vector<SidebarItem> drives_;
     std::future<std::vector<SidebarItem>> pending_drives_;
+    std::future<std::vector<app::PickerDriveCapacity>> pending_drive_capacities_;
     static_assert(kGroupCloud == picker_layout::kCollapseSlots);
     bool collapsed_[picker_layout::kCollapseSlots] = {};
     std::unordered_set<std::wstring> folded_favorite_groups_;

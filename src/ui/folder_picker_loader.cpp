@@ -4,7 +4,7 @@
 #include "../ops/archive_open_fallback.h"
 #include "../common/picker_navigation.h"
 #include "../common/picker_open_filter.h"
-#include "../common/picker_user_storage.h"
+#include "../common/picker_mapped_drive.h"
 #include "../common/picker_shell_namespace.h"
 
 #include "../common/display_path.h"
@@ -52,17 +52,6 @@ DWORD ListingError(const std::wstring& path, DWORD enumeration_error) {
     return enumeration_error ? enumeration_error : ERROR_READ_FAULT;
 }
 
-// "\\server", "\\server\" or "\\?\UNC\server": one host's share list. Listing
-// enumerates the shares like the main window; nothing at this level is a
-// file-system object, so selections there still fail validation.
-bool IsServerRoot(std::wstring_view path) {
-    if (path.size() > 8 && _wcsnicmp(path.data(), L"\\\\?\\UNC\\", 8) == 0) path.remove_prefix(8);
-    else if (path.starts_with(L"\\\\")) path.remove_prefix(2);
-    else return false;
-    if (!path.empty() && path.back() == L'\\') path.remove_suffix(1);
-    return !path.empty() && path.front() != L'.' && path.find_first_of(L"\\/:*?\"<>|") == path.npos;
-}
-
 // Probe only directory admission, on the existing worker. Enumeration and
 // access validation retain their original paths and cancellation generation.
 DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancelled, const PickerOptions& options) {
@@ -83,7 +72,7 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
         if (cancelled()) return ERROR_CANCELLED;
         return FAILED(hr) ? picker_shell::Error(hr) : (attributes & SFGAO_FOLDER) ? ERROR_SUCCESS : ERROR_DIRECTORY;
     }
-    if (IsServerRoot(path)) return ERROR_SUCCESS;
+    if (picker_navigation::IsServerRoot(path)) return ERROR_SUCCESS;
     picker_user_storage::Path storage;
     if (!picker_user_storage::Parse(path, storage)) return ERROR_NOT_SUPPORTED;
     const DWORD admission = picker_user_storage::CheckAncestors(storage, false,
@@ -106,7 +95,7 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
         const DWORD length = GetFinalPathNameByHandleW(directory, final_path.data(), static_cast<DWORD>(final_path.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         if (!length) error = GetLastError();
         else if (length >= final_path.size()) error = ERROR_FILENAME_EXCED_RANGE;
-        else if (!picker_user_storage::SamePath(storage.value, final_path.data())) error = ERROR_NOT_SUPPORTED;
+        else if (!picker_user_storage::SameUserStoragePath(storage.value, std::wstring_view(final_path.data(), length))) error = ERROR_NOT_SUPPORTED;
     }
     CloseHandle(directory);
     if (cancelled()) return ERROR_CANCELLED;
@@ -365,7 +354,7 @@ DWORD CheckLocalOpenAccessV1(const std::wstring& input, const std::function<bool
         if (!length) error = GetLastError();
         else if (length >= final_path.size()) error = ERROR_FILENAME_EXCED_RANGE;
         else {
-            if (!picker_user_storage::SamePath(path, final_path.data()))
+            if (!picker_user_storage::SameUserStoragePath(path, std::wstring_view(final_path.data(), length)))
                 error = ERROR_NOT_SUPPORTED;
         }
     }
@@ -530,6 +519,10 @@ PickerValidation ValidatePaths(const std::wstring& current, const std::vector<st
             }
             if (picker_shell::IsParsingName(path)) { result.error = picker_shell::Error(hr); break; }
             // Existing filesystem rules retain missing-name and default-extension handling.
+        }
+        if (names.size() == 1 && picker_navigation::IsServerRoot(path)) {
+            result.navigate = std::move(path);
+            break;
         }
         if (options.allow_missing_open) {
             picker_user_storage::Path storage;

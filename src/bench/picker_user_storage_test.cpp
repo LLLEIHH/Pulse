@@ -38,6 +38,48 @@ int wmain(int argc, wchar_t** argv) {
     check(SamePath(L"\\\\server\\share\\dir\\file.txt", L"\\\\?\\UNC\\SERVER\\SHARE\\dir\\file.txt"), "UNC final handle spelling compares canonically");
     check(!SamePath(L"\\\\server\\share\\file.txt", L"\\\\?\\UNC\\other\\share\\file.txt"), "changed network identity rejected");
     check(!SamePath(L"E:\\dir\\file.txt", L"E:\\elsewhere\\file.txt"), "redirected final object rejected");
+    {
+        unsigned drive_queries = 0, remote_queries = 0;
+        auto mapped_drive = [&](const std::wstring& root) {
+            ++drive_queries;
+            return _wcsicmp(root.c_str(), L"Z:\\") == 0 ? UINT{DRIVE_REMOTE} : UINT{DRIVE_FIXED};
+        };
+        auto mapped_share = [&](const std::wstring& root) -> std::wstring {
+            ++remote_queries;
+            return _wcsicmp(root.c_str(), L"Z:\\") == 0 ? std::wstring(L"\\\\Jpyjnas\\\u56fe\u7247\u7d20\u6750") : std::wstring{};
+        };
+        check(SamePath(L"Z:\\", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750", mapped_drive, mapped_share),
+            "mapped remote drive root matches kernel UNC final path");
+        check(SamePath(L"Z:\\", L"\\\\?\\UNC\\JPYJNAS\\\u56fe\u7247\u7d20\u6750\\", mapped_drive, mapped_share),
+            "mapped remote drive root ignores UNC casing and trailing separator");
+        check(SamePath(L"z:\\folder\\photo.png", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\FOLDER\\photo.png", mapped_drive, mapped_share),
+            "mapped remote drive subfolder and file match resolved UNC path");
+        auto mapped_subshare = [](const std::wstring& root) -> std::wstring {
+            return _wcsicmp(root.c_str(), L"Z:\\") == 0 ? std::wstring(L"\\\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\2026\\") : std::wstring{};
+        };
+        check(SamePath(L"Z:\\", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\2026", mapped_drive, mapped_subshare) &&
+              SamePath(L"Z:\\raw\\a.jpg", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\2026\\raw\\a.jpg", mapped_drive, mapped_subshare),
+            "mapped remote drive pointing to share subfolder matches with trailing separator");
+        check(!SamePath(L"C:\\folder\\photo.png", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\folder\\photo.png", mapped_drive,
+            [](const std::wstring&) { return std::wstring(L"\\\\Jpyjnas\\\u56fe\u7247\u7d20\u6750"); }),
+            "fixed drive never matches UNC final path");
+        check(!SamePath(L"Z:\\folder\\photo.png", L"\\\\?\\UNC\\other\\\u56fe\u7247\u7d20\u6750\\folder\\photo.png", mapped_drive, mapped_share),
+            "mapped remote drive redirected to different server rejected");
+        check(!SamePath(L"Z:\\folder\\photo.png", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\other\\photo.png", mapped_drive, mapped_share),
+            "mapped remote drive redirected to sibling subfolder rejected");
+        check(!SamePath(L"Z:\\folder\\photo.png", L"\\\\?\\C:\\folder\\photo.png", mapped_drive, mapped_share),
+            "mapped remote drive redirected to local volume rejected");
+        check(!SamePath(L"Z:\\folder\\photo.png", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\folder\\photo.png", mapped_drive,
+            [](const std::wstring&) { return std::wstring(L"C:\\local"); }),
+            "non-UNC remote mapping target rejected");
+        check(!SamePath(L"Z:\\folder\\photo.png", L"\\\\?\\UNC\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\folder\\photo.png", mapped_drive,
+            [](const std::wstring&) { return std::wstring(L"\\\\Jpyjnas"); }),
+            "bare server remote mapping target rejected");
+        const unsigned before_drive = drive_queries, before_remote = remote_queries;
+        check(SamePath(L"\\\\Jpyjnas\\\u56fe\u7247\u7d20\u6750\\a.jpg", L"\\\\?\\UNC\\jpyjnas\\\u56fe\u7247\u7d20\u6750\\a.jpg", mapped_drive, mapped_share) &&
+              drive_queries == before_drive && remote_queries == before_remote,
+            "direct UNC match takes fast path without querying drive mappings");
+    }
     check(Parse(L"\\\\server\\share\\file.txt", path), "reconnect fixture parses");
     bool connected = false;
     auto reconnect = [&](const std::wstring& current, DWORD& flags) { if (!connected) return DWORD{ERROR_BAD_NETPATH}; flags = current == path.value ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_DIRECTORY; return DWORD{ERROR_SUCCESS}; };

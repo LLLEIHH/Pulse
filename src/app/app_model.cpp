@@ -37,13 +37,21 @@
 #include <commctrl.h>
 #include <prsht.h>
 #include <shlobj.h>
+#include <winnetwk.h>
 // GetUserNameExW (account display name for the OneDrive rows) lives in secur32.
 #define SECURITY_WIN32 1
 #include <security.h>
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cwctype>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include "../common/shell_libraries.h"
@@ -2482,6 +2490,63 @@ std::vector<ui::SidebarItem> PickerSidebarDrives() {
         if (changed) SetThreadErrorMode(old_mode, nullptr);
         throw;
     }
+}
+
+std::vector<PickerDriveCapacity> PickerSidebarDriveCapacities(const std::vector<std::wstring>& roots) {
+    struct SharedProbe {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::vector<PickerDriveCapacity> answers;
+        size_t completed = 0;
+    };
+    static std::array<std::atomic<bool>, 26> busy_slots{};
+
+    auto probe = std::make_shared<SharedProbe>();
+    size_t started = 0;
+    for (const std::wstring& root : roots) {
+        const wchar_t letter = fs::DriveLetterOf(root);
+        if (!letter) continue;
+        const size_t slot = static_cast<size_t>(letter - L'A');
+        const wchar_t drive_root[4] = {letter, L':', L'\\', L'\0'};
+        const UINT type = GetDriveTypeW(drive_root);
+        if (type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN || type == DRIVE_CDROM) continue;
+        if (type == DRIVE_REMOTE) {
+            const wchar_t local[3] = {letter, L':', L'\0'};
+            wchar_t remote[MAX_PATH * 2]{};
+            DWORD size = static_cast<DWORD>(std::size(remote));
+            // Never trigger a reconnect on a remembered offline mapping.
+            if (WNetGetConnectionW(local, remote, &size) == ERROR_CONNECTION_UNAVAIL) continue;
+        }
+        if (busy_slots[slot].exchange(true)) continue;
+        try {
+            std::thread([probe, slot, path = root, drive_root = std::wstring(drive_root)] {
+                DWORD old_mode = 0;
+                const BOOL changed = SetThreadErrorMode(
+                    SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &old_mode);
+                ULARGE_INTEGER free_bytes{}, total_bytes{};
+                const BOOL ok = GetDiskFreeSpaceExW(drive_root.c_str(), &free_bytes, &total_bytes, nullptr);
+                if (changed) SetThreadErrorMode(old_mode, nullptr);
+                busy_slots[slot].store(false);
+                {
+                    std::lock_guard lock(probe->mutex);
+                    if (ok && total_bytes.QuadPart > 0) {
+                        probe->answers.push_back({path, free_bytes.QuadPart, total_bytes.QuadPart});
+                    }
+                    ++probe->completed;
+                }
+                probe->changed.notify_all();
+            }).detach();
+            ++started;
+        } catch (...) {
+            busy_slots[slot].store(false);
+        }
+    }
+    if (!started) return {};
+    std::unique_lock lock(probe->mutex);
+    probe->changed.wait_for(lock, std::chrono::milliseconds(1500), [&] {
+        return probe->completed >= started;
+    });
+    return probe->answers;
 }
 
 // Stored in places.json: a name never changes, new links get new names.

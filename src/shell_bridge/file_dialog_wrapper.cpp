@@ -1168,7 +1168,9 @@ public:
         if (!browsed_folder_.empty()) {
             const HRESULT hr = picker_navigation::IsComputerPath(browsed_folder_)
                 ? SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(folder))
-                : CreatePickerShellItem(wire::Operation::PickFolder, browsed_folder_, folder, false, result_native_options_);
+                : picker_navigation::IsServerRoot(browsed_folder_)
+                    ? SHCreateItemFromParsingName(browsed_folder_.c_str(), nullptr, IID_PPV_ARGS(folder))
+                    : CreatePickerShellItem(wire::Operation::PickFolder, browsed_folder_, folder, false, result_native_options_);
             return DiagnosticResult("getter-GetFolder-final", hr);
         }
         ComPtr<IShellItem> current;
@@ -1912,6 +1914,8 @@ private:
                 (part == SnapshotPart::Candidate ? snapshot.candidate : snapshot.selection);
             if (part == SnapshotPart::Folder && picker_navigation::IsComputerPath(path))
                 return SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(item));
+            if (part == SnapshotPart::Folder && picker_navigation::IsServerRoot(path))
+                return SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item));
             if (path.empty()) return DiagnosticResult("getter-ShellItem-empty", E_FAIL);
             if (part == SnapshotPart::Candidate && (!(snapshot.flags & PULSE_PICKER_UI_V2_STATE_CANDIDATE_READY) || snapshot.candidates.size() != 1)) return E_UNEXPECTED;
             return CreatePickerShellItem(part == SnapshotPart::Folder ? wire::Operation::PickFolder : ResultOperation(), path, item, part != SnapshotPart::Folder && allow_missing_result_, result_native_options_);
@@ -1942,8 +1946,10 @@ private:
         ComPtr<IShellItem> folder;
         hr = picker_navigation::IsComputerPath(snapshot.folder)
             ? SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder))
-            : CreatePickerShellItem(wire::Operation::PickFolder, snapshot.folder,
-                                    &folder, false, result_native_options_);
+            : picker_navigation::IsServerRoot(snapshot.folder)
+                ? SHCreateItemFromParsingName(snapshot.folder.c_str(), nullptr, IID_PPV_ARGS(&folder))
+                : CreatePickerShellItem(wire::Operation::PickFolder, snapshot.folder,
+                                        &folder, false, result_native_options_);
         return FAILED(hr) ? hr : SHCreateShellItemArrayFromShellItem(folder.Get(), IID_PPV_ARGS(items));
     }
     HRESULT SnapshotArray(bool result, IShellItemArray** items) {
@@ -2204,9 +2210,16 @@ private:
             if (!event.proposed_folder.data || !event.proposed_folder.units || event.proposed_folder.units > PULSE_PICKER_UI_V2_MAX_UNITS) return E_INVALIDARG;
             if (!snapshot.empty()) {
                 const std::wstring path(event.proposed_folder.data, event.proposed_folder.units);
-                hr = picker_navigation::IsComputerPath(path) ?
-                    SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&proposed)) :
-                    CreatePickerShellItem(wire::Operation::PickFolder, path, &proposed, false, result_native_options_);
+                if (picker_navigation::IsComputerPath(path)) {
+                    hr = SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&proposed));
+                } else if (picker_navigation::IsServerRoot(path)) {
+                    // A bare UNC host ("\\server") lists shares and is not a selectable filesystem object;
+                    // let the picker worker report unreachable hosts instead of aborting the dialog here.
+                    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&proposed)))) return S_OK;
+                    hr = S_OK;
+                } else {
+                    hr = CreatePickerShellItem(wire::Operation::PickFolder, path, &proposed, false, result_native_options_);
+                }
                 if (FAILED(hr)) return hr;
             }
         }

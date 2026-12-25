@@ -2727,7 +2727,7 @@ target_sources(pulse_dialogs_test PRIVATE src/ui/file_save_model.cpp src/ui/file
 
 include(cmake/PulseDialogRuntime.cmake)
 include(cmake/PulseWinrtPicker.cmake)
-target_link_libraries(pulse_file_picker_model_test PRIVATE advapi32)
+target_link_libraries(pulse_file_picker_model_test PRIVATE advapi32 mpr)
 
 include(cmake/PulsePickerInProcess.cmake)
 

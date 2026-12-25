@@ -81,4 +81,34 @@ inline bool SamePath(std::wstring_view requested, std::wstring_view resolved) no
         return false; // Identity cannot be established; callers still close their probe handle.
     }
 }
+// Mapped network drives (DRIVE_REMOTE) report their underlying UNC path from
+// GetFinalPathNameByHandleW(..., FILE_NAME_NORMALIZED | VOLUME_NAME_DOS).
+// Resolve the drive letter's mapped UNC root so ordinary mapped shares match
+// while local drives and symlink/reparse redirects remain rejected.
+template<class Drive, class MappedRemote>
+inline bool SamePath(std::wstring_view requested, std::wstring_view resolved,
+                     Drive drive, MappedRemote mapped_remote) noexcept {
+    try {
+        Path left, right;
+        if (!Parse(requested, left) || !Parse(resolved, right)) return false;
+        if (CompareStringOrdinal(left.value.c_str(), -1, right.value.c_str(), -1, TRUE) == CSTR_EQUAL)
+            return true;
+        if (left.unc || !right.unc) return false;
+        if (drive(left.root) != DRIVE_REMOTE) return false;
+        std::wstring remote = mapped_remote(left.root);
+        if (remote.empty()) return false;
+        Path base;
+        if (!Parse(remote, base) || !base.unc) return false;
+        std::wstring expected = base.value;
+        if (left.value.size() > left.root_length) {
+            expected += L'\\';
+            expected.append(left.value, left.root_length, std::wstring::npos);
+        }
+        Path mapped;
+        return Parse(expected, mapped) && mapped.unc &&
+            CompareStringOrdinal(mapped.value.c_str(), -1, right.value.c_str(), -1, TRUE) == CSTR_EQUAL;
+    } catch (...) {
+        return false; // Identity cannot be established; callers still close their probe handle.
+    }
+}
 }

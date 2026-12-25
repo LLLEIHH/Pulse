@@ -24,6 +24,17 @@ BrowserSidebar BuildBrowserSidebar(const SidebarModel& sidebar, const PlacesCata
 // Worker only. Preserve mapped and removable roots without probing their media.
 std::vector<ui::SidebarItem> PickerSidebarDrives();
 
+struct PickerDriveCapacity {
+    std::wstring path;
+    uint64_t free_bytes = 0;
+    uint64_t total_bytes = 0;
+};
+
+// Worker only. Probes capacity for drives skipped at picker startup (mapped
+// network drives, removable disks, cloud mounts) in parallel within a short
+// budget, without reconnecting disconnected mapped drives.
+std::vector<PickerDriveCapacity> PickerSidebarDriveCapacities(const std::vector<std::wstring>& roots);
+
 inline void ApplyDriveCapacity(auto& item, uint64_t available, uint64_t total) {
     const uint64_t free = (std::min)(available, total);
     item.detail = ui::DriveSidebarDetail(free, total);

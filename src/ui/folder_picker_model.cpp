@@ -1,5 +1,6 @@
 #include "../common/windows_compat.h"
 #include "folder_picker_model.h"
+#include "../common/picker_navigation.h"
 #include "../common/picker_shell_namespace.h"
 
 #include <algorithm>
@@ -174,7 +175,7 @@ void SortPickerEntries(std::vector<PickerEntry>& entries, const PickerOptions& o
 
 std::wstring PickerParent(std::wstring_view path) {
     if (picker_shell::IsParsingName(path)) return picker_shell::Parent(path);
-    if (path.empty() || IsDriveRoot(path) || IsShareRoot(path)) return L"";
+    if (path.empty() || IsDriveRoot(path) || IsShareRoot(path) || picker_navigation::IsServerRoot(path)) return L"";
     std::wstring_view trimmed = path;
     while (trimmed.size() > 1 && IsSeparator(trimmed.back())) trimmed.remove_suffix(1);
     const size_t slash = trimmed.find_last_of(L"\\/");

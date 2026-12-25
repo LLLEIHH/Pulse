@@ -1,3 +1,4 @@
+#include "../common/picker_navigation.h"
 #include "../common/picker_open_filter.h"
 #include "../common/picker_shell_namespace.h"
 #include "../common/windows_compat.h"
@@ -1133,6 +1134,27 @@ int main(int argc, char** argv) {
         loader.Validate(2, base.wstring(), {L"folder"}, PickerMode::File);
         result = WaitValidation(window);
         Check(result && result->navigate == (base / L"folder").wstring(), "directory input navigates");
+        Check(pulse::picker_navigation::IsServerRoot(L"\\\\nas") &&
+              pulse::picker_navigation::IsServerRoot(L"\\\\nas\\") &&
+              pulse::picker_navigation::IsServerRoot(L"\\\\?\\UNC\\nas") &&
+              !pulse::picker_navigation::IsServerRoot(L"\\\\nas\\share") &&
+              !pulse::picker_navigation::IsServerRoot(L"\\\\.\\pipe") &&
+              !pulse::picker_navigation::IsServerRoot(L"\\\\?\\C:\\"),
+              "server root classifier matches hosts only");
+        Check(PickerParent(L"\\\\nas").empty() && PickerParent(L"\\\\nas\\").empty(),
+              "server root parent returns This PC rather than single backslash");
+        loader.Validate(210, base.wstring(), {L"\\\\nas"}, PickerMode::File);
+        result = WaitValidation(window);
+        Check(result && result->error == ERROR_SUCCESS && result->navigate == L"\\\\nas" && result->paths.empty(),
+              "bare UNC server input navigates in Open mode");
+        loader.Validate(211, base.wstring(), {L"\\\\nas\\"}, PickerMode::Folder);
+        result = WaitValidation(window);
+        Check(result && result->error == ERROR_SUCCESS && result->navigate == L"\\\\nas" && result->paths.empty(),
+              "bare UNC server input navigates rather than confirming as folder");
+        loader.Validate(212, base.wstring(), {L"\\\\nas", L"LICENSE"}, PickerMode::File);
+        result = WaitValidation(window);
+        Check(result && result->error != ERROR_SUCCESS && result->paths.empty() && result->navigate.empty(),
+              "multi-selection with bare UNC server rejected");
         loader.Validate(3, base.wstring(), {L"folder", L"LICENSE"}, PickerMode::File);
         result = WaitValidation(window);
         Check(result && result->error == ERROR_DIRECTORY && result->paths.empty(), "mixed file and folder rejected atomically");
